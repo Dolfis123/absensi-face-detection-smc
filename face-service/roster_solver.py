@@ -114,7 +114,7 @@ def _build(req: dict[str, Any], *, short_rest: bool = True, off_cap: bool = True
     # orangnya tidak pernah dapat Shift 2 sama sekali
     penalties.append(3 * sum(exempt_count) if exempt_count else 0)
 
-    # Pulang 22:00 (Shift Siang) lalu masuk 08:00 besoknya: tidak dilarang, tetapi dihindari
+    # Pulang 21:00 (Shift Siang) lalu masuk 08:30 besoknya: tidak dilarang, tetapi dihindari
     siang_then_s1 = []
     for e in rot:
         eid = e["id"]

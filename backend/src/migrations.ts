@@ -11,6 +11,30 @@ import { addDays, hhmmToMinutes, minutesToHhmm, witNow } from './utils/time';
  */
 const MIGRATIONS: { id: string; up: () => Promise<void> }[] = [
   {
+    // Jam kerja tanpa istirahat (SOP baru): Shift 1 08.30–15.30, Shift Siang 14.00–21.00,
+    // Shift 2 16.00–22.30, Shift Penuh 08.30–22.30. Absen masuk dibuka 30 menit sebelum mulai,
+    // absen pulang dibuka saat selesai s.d. 30 menit sesudahnya. Istirahat bergantian dimatikan.
+    // Toleransi terlambat per shift tidak diubah. Tidak menyentuh tabel users / data wajah.
+    id: '2026-11-30-shift-7-jam-tanpa-istirahat',
+    async up() {
+      const plan = [
+        ['SHIFT_1', '08:30', '15:30', '08:00', '08:30', '15:30', '16:00'],
+        ['SHIFT_SIANG', '14:00', '21:00', '13:30', '14:00', '21:00', '21:30'],
+        ['SHIFT_PENUH', '08:30', '22:30', '08:00', '08:30', '22:30', '23:00'],
+        ['SHIFT_2', '16:00', '22:30', '15:30', '16:00', '22:30', '23:00'],
+      ] as const;
+      for (const [code, start, end, inFrom, inTo, outFrom, outTo] of plan) {
+        const rows = await sequelize.query<{ id: number }>('SELECT id FROM `shifts` WHERE `code` = ?', { replacements: [code], type: QueryTypes.SELECT });
+        const id = rows[0]?.id;
+        if (!id) continue;
+        await sequelize.query('UPDATE `shifts` SET `start_time` = ?, `end_time` = ? WHERE `id` = ?', { replacements: [start, end, id] });
+        await sequelize.query("UPDATE `shift_slots` SET `window_start` = ?, `window_end` = ? WHERE `shift_id` = ? AND `type` = 'MASUK'", { replacements: [inFrom, inTo, id] });
+        await sequelize.query("UPDATE `shift_slots` SET `window_start` = ?, `window_end` = ? WHERE `shift_id` = ? AND `type` = 'PULANG'", { replacements: [outFrom, outTo, id] });
+        await sequelize.query('UPDATE `shift_breaks` SET `enabled` = 0 WHERE `shift_id` = ?', { replacements: [id] });
+      }
+    },
+  },
+  {
     // Nomor surat yang dibatalkan (mis. salah cetak) boleh dipakai lagi: indeks unik (year, seq) diganti indeks biasa.
     id: '2026-11-25-nomor-surat-bisa-dipakai-ulang',
     async up() {

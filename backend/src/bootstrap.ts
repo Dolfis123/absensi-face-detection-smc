@@ -9,24 +9,24 @@ const SHIFTS = [
     code: 'SHIFT_1',
     lateToleranceMin: 60,
     name: 'Shift 1',
-    startTime: '08:00',
-    endTime: '16:00',
+    startTime: '08:30',
+    endTime: '15:30',
     slots: [
-      { type: 'MASUK', windowStart: '07:30', windowEnd: '08:00', sortOrder: 1 },
-      { type: 'PULANG', windowStart: '16:00', windowEnd: '16:30', sortOrder: 3 },
+      { type: 'MASUK', windowStart: '08:00', windowEnd: '08:30', sortOrder: 1 },
+      { type: 'PULANG', windowStart: '15:30', windowEnd: '16:00', sortOrder: 3 },
     ],
-    // Istirahat bergantian: dua gelombang @ 1 jam di rentang 12:00–14:00
-    break: { enabled: true, windowStart: '12:00', windowEnd: '14:00', maxMinutes: 60, toleranceMinutes: 15 },
+    // 7 jam kerja tanpa istirahat (SOP baru); istirahat bergantian bisa diaktifkan lagi di Pengaturan Shift
+    break: { enabled: false, windowStart: '12:00', windowEnd: '14:00', maxMinutes: 60, toleranceMinutes: 15 },
   },
   {
     code: 'SHIFT_2',
     lateToleranceMin: 30,
     name: 'Shift 2',
     startTime: '16:00',
-    endTime: '23:00',
+    endTime: '22:30',
     slots: [
       { type: 'MASUK', windowStart: '15:30', windowEnd: '16:00', sortOrder: 1 },
-      { type: 'PULANG', windowStart: '23:00', windowEnd: '23:30', sortOrder: 2 },
+      { type: 'PULANG', windowStart: '22:30', windowEnd: '23:00', sortOrder: 2 },
     ],
     // Nonaktif secara bawaan (rancangan awal Shift 2 hanya absen Masuk & Pulang)
     break: { enabled: false, windowStart: '18:00', windowEnd: '20:00', maxMinutes: 30, toleranceMinutes: 15 },
@@ -38,10 +38,10 @@ const SHIFTS = [
     lateToleranceMin: 30,
     name: 'Shift Siang',
     startTime: '14:00',
-    endTime: '22:00',
+    endTime: '21:00',
     slots: [
       { type: 'MASUK', windowStart: '13:30', windowEnd: '14:00', sortOrder: 1 },
-      { type: 'PULANG', windowStart: '22:00', windowEnd: '22:30', sortOrder: 2 },
+      { type: 'PULANG', windowStart: '21:00', windowEnd: '21:30', sortOrder: 2 },
     ],
     break: { enabled: false, windowStart: '17:00', windowEnd: '19:00', maxMinutes: 30, toleranceMinutes: 15 },
   },
@@ -51,13 +51,13 @@ const SHIFTS = [
     code: 'SHIFT_PENUH',
     lateToleranceMin: 60,
     name: 'Shift Penuh',
-    startTime: '08:00',
-    endTime: '23:00',
+    startTime: '08:30',
+    endTime: '22:30',
     slots: [
-      { type: 'MASUK', windowStart: '07:30', windowEnd: '08:00', sortOrder: 1 },
-      { type: 'PULANG', windowStart: '23:00', windowEnd: '23:30', sortOrder: 2 },
+      { type: 'MASUK', windowStart: '08:00', windowEnd: '08:30', sortOrder: 1 },
+      { type: 'PULANG', windowStart: '22:30', windowEnd: '23:00', sortOrder: 2 },
     ],
-    break: { enabled: true, windowStart: '12:00', windowEnd: '14:00', maxMinutes: 60, toleranceMinutes: 15 },
+    break: { enabled: false, windowStart: '12:00', windowEnd: '14:00', maxMinutes: 60, toleranceMinutes: 15 },
   },
 ] as const;
 

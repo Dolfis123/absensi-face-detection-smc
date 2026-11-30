@@ -379,7 +379,7 @@ export default function RosterOtomatis() {
                   ))}
                 </Select>
               </Field>
-              <Field label="Shift Siang per hari" hint={data.siangId ? '14.00–22.00, khusus pria' : 'Shift Siang belum ada'}>
+              <Field label="Shift Siang per hari" hint={data.siangId ? '14.00–21.00, khusus pria' : 'Shift Siang belum ada'}>
                 <Select value={data.siangId ? siangCount : 0} disabled={!data.siangId} onChange={(e) => setSiangCount(Number(e.target.value))}>
                   {[0, 1, 2, 3, 4].map((n) => (
                     <option key={n} value={n}>
@@ -660,7 +660,7 @@ export default function RosterOtomatis() {
                   </span>
                 </label>
                 {data.siangId && !editing.female && (
-                  <Field label="Tidak bisa Shift Siang (14.00–22.00) pada hari" hint="Contoh: kuliah malam Senin, Selasa, Rabu, Jumat">
+                  <Field label="Tidak bisa Shift Siang (14.00–21.00) pada hari" hint="Contoh: kuliah malam Senin, Selasa, Rabu, Jumat">
                     <DayToggles value={editing.noSiangDays} onChange={(v) => setEditing({ ...editing, noSiangDays: v })} tone="bg-teal-600 text-white ring-teal-600" />
                   </Field>
                 )}
