@@ -156,7 +156,10 @@ export function sendPayListPdf(res: Response, rows: PayListRow[], m: PayrollMeta
 
   const totals = Object.fromEntries(KEYS.map((k) => [k, 0])) as Vals;
   rows.forEach((r, i) => {
-    const rh = 18;
+    // Tinggi baris menyesuaikan nama / jabatan yang panjang (dibungkus ke baris berikutnya, tidak terpotong)
+    doc.font('Helvetica').fontSize(7.5);
+    const wrapH = (t: string, k: string) => doc.heightOfString(t, { width: cols.find((c) => c.key === k)!.w - 6 });
+    const rh = Math.max(18, Math.ceil(Math.max(wrapH(r.user.fullName, 'name'), wrapH(position(r, m), 'pos'))) + 8);
     if (y + rh > doc.page.height - 150) {
       doc.addPage({ size: 'A4', layout: 'landscape', margin: 28 });
       y = 30;
