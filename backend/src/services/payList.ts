@@ -66,7 +66,7 @@ const notes = (m: PayrollMeta, rows: PayListRow[]) => {
   const md = m.settings.mangkirDeduction;
   const out = [
     !md || md.enabled
-      ? `Potongan absensi = hari mangkir (Alfa) × ${md?.mode === 'NOMINAL' ? `Rp ${md.amount.toLocaleString('id-ID')} (nominal tetap per hari)` : 'upah per hari (Upah Pokok ÷ hari kerja terjadwal bulan itu)'}, sesuai PKWT Pasal 8 (no work no pay)` +
+      ? `Potongan absensi = hari mangkir (Alfa) × ${md?.mode === 'NOMINAL' ? `Rp ${md.amount.toLocaleString('id-ID')} (nominal tetap per hari)` : `upah per hari (Upah Pokok ÷ hari kerja terjadwal ${m.periodKind === 'RANGE' ? 'periode' : 'bulan'} itu)`}, sesuai PKWT Pasal 8 (no work no pay)` +
         (m.settings.lateDeduction.enabled ? ', ditambah potongan terlambat.' : '.')
       : 'Potongan mangkir tidak diberlakukan' + (m.settings.lateDeduction.enabled ? '; potongan absensi hanya dari keterlambatan.' : '.'),
   ];
@@ -76,7 +76,8 @@ const notes = (m: PayrollMeta, rows: PayListRow[]) => {
     out.push('PPh 21 tarif efektif 0% untuk penghasilan bruto sebulan s.d. Rp 5.400.000 (TER kategori A).');
   }
   if (rows.some((r) => r.pph21Check)) out.push('Ada karyawan dengan bruto di atas Rp 5.400.000: PPh 21-nya perlu dihitung HRD.');
-  if (m.until) out.push(`Bulan masih berjalan: data kehadiran s.d. ${fmtLongDate(m.until)}; angka belum final.`);
+  if (m.wageNote) out.push(`${m.wageNote}.`);
+  if (m.until) out.push(`${m.periodKind === 'RANGE' ? 'Periode' : 'Bulan'} masih berjalan: data kehadiran s.d. ${fmtLongDate(m.until)}; angka belum final.`);
   return out;
 };
 
@@ -118,7 +119,7 @@ export function sendPayListPdf(res: Response, rows: PayListRow[], m: PayrollMeta
   // Judul
   doc.font('Helvetica-Bold').fontSize(12).fillColor(INK).text(m.kop.companyName.toUpperCase(), x, 30, { width: w, align: 'center' });
   doc.fontSize(10.5).text(title(m), x, doc.y + 1, { width: w, align: 'center' });
-  doc.font('Helvetica-Bold').fontSize(9).text(`Bulan: ${m.monthLabel}`, x, doc.y + 1, { width: w, align: 'center' });
+  doc.font('Helvetica-Bold').fontSize(9).text(`${m.periodKind === 'RANGE' ? 'Periode' : 'Bulan'}: ${m.monthLabel}`, x, doc.y + 1, { width: w, align: 'center' });
   let y = doc.y + 10;
 
   const cell = (t: string, cx: number, cw: number, cy: number, h: number, opts: { bold?: boolean; align?: 'left' | 'right' | 'center'; size?: number; fill?: string; color?: string } = {}) => {
@@ -279,7 +280,7 @@ export async function sendPayListXlsx(res: Response, rows: PayListRow[], m: Payr
   };
   titleRow(m.kop.companyName.toUpperCase(), 13);
   titleRow(title(m), 11);
-  titleRow(`Bulan: ${m.monthLabel}`, 10);
+  titleRow(`${m.periodKind === 'RANGE' ? 'Periode' : 'Bulan'}: ${m.monthLabel}`, 10);
   ws.addRow([]);
 
   const border = { top: { style: 'thin' }, left: { style: 'thin' }, bottom: { style: 'thin' }, right: { style: 'thin' } } as ExcelJS.Borders;

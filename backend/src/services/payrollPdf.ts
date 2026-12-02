@@ -21,7 +21,12 @@ const DAY = ['Min', 'Sen', 'Sel', 'Rab', 'Kam', 'Jum', 'Sab'];
 const shortDate = (iso: string) => `${DAY[new Date(`${iso}T00:00:00Z`).getUTCDay()]} ${Number(iso.slice(8, 10))}/${Number(iso.slice(5, 7))}`;
 
 export interface PayrollMeta {
-  monthLabel: string; // "November 2026"
+  /** "November 2026", atau "23 Oktober 2026 – 22 November 2026" untuk rentang tanggal */
+  monthLabel: string;
+  /** MONTH = satu bulan kalender; RANGE = rentang tanggal pilihan sendiri */
+  periodKind?: 'MONTH' | 'RANGE';
+  /** Keterangan dasar upah pokok untuk rentang tanggal */
+  wageNote?: string;
   /** Periode berjalan: data baru sampai tanggal ini */
   until: string | null;
   settings: PayrollSettings;
@@ -176,6 +181,7 @@ function rekapPage(doc: PDFKit.PDFDocument, rows: PayRow[], m: PayrollMeta) {
   y += 8;
   const s = m.settings;
   const notes = [
+    ...(m.wageNote ? [`${m.wageNote}.`] : []),
     !s.mangkirDeduction || s.mangkirDeduction.enabled
       ? s.mangkirDeduction?.mode === 'NOMINAL'
         ? `Potongan mangkir (Alfa): ${rupiah(s.mangkirDeduction.amount)} untuk setiap hari mangkir (nominal tetap), sesuai PKWT Pasal 8 (no work no pay).`
@@ -224,7 +230,7 @@ function slipPage(doc: PDFKit.PDFDocument, r: PayRow, m: PayrollMeta, linked: bo
     ['Nama', r.user.fullName],
     ['NIK', r.user.nik],
     ['Jabatan', position(r.user.role, m.kop) || '-'],
-    ['Upah pokok', `${rupiah(r.baseWage)} per bulan`],
+    ['Upah pokok', `${rupiah(r.baseWage)} ${m.periodKind === 'RANGE' ? 'untuk periode ini' : 'per bulan'}`],
     ['Upah per hari', `${rupiah(r.dailyWage)} (Upah Pokok ÷ ${r.divisor ?? m.settings.divisor}${(m.settings.dailyBasis ?? 'TETAP') === 'JADWAL' ? ' hari kerja terjadwal' : ''})`],
     ['Potongan/hari', m.settings.mangkirDeduction && !m.settings.mangkirDeduction.enabled ? 'Tidak diberlakukan' : rupiah(r.deductPerDay ?? r.dailyWage)],
   ];

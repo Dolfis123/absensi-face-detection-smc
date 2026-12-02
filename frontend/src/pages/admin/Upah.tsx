@@ -115,7 +115,22 @@ function Rekap() {
   const today = todayWIT();
   // Bawaan: bulan lalu bila masih awal bulan (≤ tgl 5), selain itu bulan berjalan
   const [month, setMonth] = useState(Number(today.slice(8, 10)) <= 5 ? addDays(`${today.slice(0, 7)}-01`, -1).slice(0, 7) : today.slice(0, 7));
-  const { data, error, loading, reload } = useLoad(() => api.get<MonthData>(`/payroll/months/${month}`), [month]);
+  // Periode: satu bulan kalender, atau rentang tanggal pilihan sendiri (mis. 23 Okt – 22 Nov)
+  const [mode, setMode] = useState<'BULAN' | 'RENTANG'>('BULAN');
+  // Bawaan: siklus gaji terakhir yang sudah selesai, tgl 23 s.d. tgl 22 (mis. 23 Okt – 22 Nov)
+  const monthBefore = (ym: string) => addDays(`${ym}-01`, -1).slice(0, 7);
+  const endMonth = Number(today.slice(8, 10)) > 22 ? today.slice(0, 7) : monthBefore(today.slice(0, 7));
+  const [from, setFrom] = useState(`${monthBefore(endMonth)}-23`);
+  const [to, setTo] = useState(`${endMonth}-22`);
+  const [wage, setWage] = useState<'PENUH' | 'PROPORSIONAL'>('PENUH');
+  const rangeOk = !!from && !!to && from <= to;
+  const base = mode === 'BULAN' ? `/payroll/months/${month}` : '/payroll/range';
+  const qs = mode === 'BULAN' ? '' : `?from=${from}&to=${to}&wage=${wage}`;
+  const tag = mode === 'BULAN' ? month : `${from}_sd_${to}`;
+  const { data, error, loading, reload } = useLoad(
+    () => (mode === 'RENTANG' && !rangeOk ? Promise.reject(new Error('Tanggal akhir harus sesudah tanggal awal')) : api.get<MonthData>(`${base}${qs}`)),
+    [base, qs],
+  );
   const [busy, setBusy] = useState<string | null>(null);
 
   async function dl(url: string, name: string, key: string) {
@@ -138,20 +153,47 @@ function Rekap() {
     <>
       <Card>
         <div className="flex flex-wrap items-end gap-3">
-          <Field label="Bulan">
-            <Input type="month" value={month} max={today.slice(0, 7)} onChange={(e) => e.target.value && setMonth(e.target.value)} />
+          <Field label="Periode">
+            <Select value={mode} onChange={(e) => setMode(e.target.value as 'BULAN' | 'RENTANG')}>
+              <option value="BULAN">Per bulan</option>
+              <option value="RENTANG">Rentang tanggal</option>
+            </Select>
           </Field>
-          <Button icon="download" loading={busy === 'all'} disabled={!rows.length} onClick={() => dl(`/payroll/months/${month}/pdf`, `rekap-upah-kehadiran_${month}.pdf`, 'all')}>
+          {mode === 'BULAN' ? (
+            <Field label="Bulan">
+              <Input type="month" value={month} max={today.slice(0, 7)} onChange={(e) => e.target.value && setMonth(e.target.value)} />
+            </Field>
+          ) : (
+            <>
+              <Field label="Dari tanggal">
+                <Input type="date" value={from} max={today} onChange={(e) => e.target.value && setFrom(e.target.value)} />
+              </Field>
+              <Field label="Sampai tanggal">
+                <Input type="date" value={to} min={from} onChange={(e) => e.target.value && setTo(e.target.value)} />
+              </Field>
+              <Field label="Upah pokok">
+                <Select value={wage} onChange={(e) => setWage(e.target.value as 'PENUH' | 'PROPORSIONAL')}>
+                  <option value="PENUH">Penuh (1 periode gaji)</option>
+                  <option value="PROPORSIONAL">Proporsional jumlah hari</option>
+                </Select>
+              </Field>
+            </>
+          )}
+          <Button icon="download" loading={busy === 'all'} disabled={!rows.length} onClick={() => dl(`${base}/pdf${qs}`, `rekap-upah-kehadiran_${tag}.pdf`, 'all')}>
             Unduh PDF Semua Petugas
           </Button>
-          <Button variant="secondary" icon="download" loading={busy === 'paylist'} disabled={!rows.length} onClick={() => dl(`/payroll/months/${month}/paylist.pdf`, `daftar-gaji_${month}.pdf`, 'paylist')}>
+          <Button variant="secondary" icon="download" loading={busy === 'paylist'} disabled={!rows.length} onClick={() => dl(`${base}/paylist.pdf${qs}`, `daftar-gaji_${tag}.pdf`, 'paylist')}>
             Daftar Gaji (PDF)
           </Button>
-          <Button variant="secondary" icon="download" loading={busy === 'paylist-x'} disabled={!rows.length} onClick={() => dl(`/payroll/months/${month}/paylist.xlsx`, `daftar-gaji_${month}.xlsx`, 'paylist-x')}>
+          <Button variant="secondary" icon="download" loading={busy === 'paylist-x'} disabled={!rows.length} onClick={() => dl(`${base}/paylist.xlsx${qs}`, `daftar-gaji_${tag}.xlsx`, 'paylist-x')}>
             Daftar Gaji (Excel)
           </Button>
           <p className="text-xs text-slate-500 sm:ml-auto sm:max-w-xs">
-            PDF interaktif: klik nama di tabel rekap untuk melompat ke slip petugas; tiap slip punya tautan kembali dan daftar isi (bookmark).
+            {mode === 'RENTANG'
+              ? wage === 'PENUH'
+                ? 'Upah pokok penuh: rentang dianggap satu periode gaji (mis. 23 Okt – 22 Nov). Untuk rentang pendek pilih "Proporsional".'
+                : 'Upah pokok proporsional: upah sebulan × jumlah hari periode ÷ 30 (paling banyak upah sebulan).'
+              : 'PDF interaktif: klik nama di tabel rekap untuk melompat ke slip petugas; tiap slip punya tautan kembali dan daftar isi (bookmark).'}
           </p>
         </div>
       </Card>
@@ -168,10 +210,17 @@ function Rekap() {
         <div className="mt-4 space-y-4">
           {data.partial && (
             <Alert kind="info">
-              Bulan masih berjalan — data dihitung sampai {fmtDate(data.until, false)}. Angka akhir baru tetap setelah bulan selesai.
+              {mode === 'BULAN' ? 'Bulan' : 'Periode'} masih berjalan — data dihitung sampai {fmtDate(data.until, false)}. Angka akhir baru tetap setelah{' '}
+              {mode === 'BULAN' ? 'bulan' : 'periode'} selesai.
             </Alert>
           )}
-          <PublishCard month={month} data={data} onChange={reload} />
+          {mode === 'BULAN' ? (
+            <PublishCard month={month} data={data} onChange={reload} />
+          ) : (
+            <Alert kind="info">
+              Rekap periode <b>{fmtDate(from, false)} – {fmtDate(to, false)}</b>. Penerbitan slip ke akun petugas dan piagam tetap per bulan (pilih Periode: Per bulan).
+            </Alert>
+          )}
           {s && !s.lateDeduction.enabled && (
             <Alert kind="info">
               Potongan terlambat <b>tidak aktif</b>. Kolom "Simulasi terlambat" hanya menunjukkan berapa potongannya bila aturan ({s.lateDeduction.perCount}× terlambat ={' '}
@@ -191,7 +240,7 @@ function Rekap() {
             />
           </div>
 
-          {best.length > 0 && (
+          {mode === 'BULAN' && best.length > 0 && (
             <Card title="Petugas Terbaik Bulan Ini" subtitle="Tanpa mangkir, terlambat di bawah batas; diurutkan dari yang paling disiplin">
               <div className="grid gap-3 sm:grid-cols-3">
                 {best.map((r) => (
@@ -313,7 +362,7 @@ function Rekap() {
                           icon="download"
                           className="!px-2 !py-1 text-xs"
                           loading={busy === `slip-${r.user.id}`}
-                          onClick={() => dl(`/payroll/months/${month}/slip/${r.user.id}`, `slip-upah_${month}_${fileSafe(r.user.fullName)}.pdf`, `slip-${r.user.id}`)}
+                          onClick={() => dl(`${base}/slip/${r.user.id}${qs}`, `slip-upah_${tag}_${fileSafe(r.user.fullName)}.pdf`, `slip-${r.user.id}`)}
                         >
                           Slip
                         </Button>

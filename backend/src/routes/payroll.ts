@@ -7,13 +7,13 @@ import { getDisciplineSettings } from '../services/discipline';
 import { computePayroll, getPayrollSettings, PayrollSettings, savePayrollSettings } from '../services/payroll';
 import { PayrollMeta, sendCertificatePdf, sendPayrollPdf } from '../services/payrollPdf';
 import { sendPayListPdf, sendPayListXlsx } from '../services/payList';
-import { fmtMonth } from '../services/pdfReport';
+import { fmtLongDate, fmtMonth } from '../services/pdfReport';
 import { receiptsFor } from '../services/receipts';
 import { getTestAccountIds } from '../services/testAccounts';
 import { buildRecap } from '../services/recapService';
 import { loadShifts } from '../services/shiftService';
 import { ah, HttpError } from '../utils/http';
-import { MONTH_RE, monthRange, witNow } from '../utils/time';
+import { DATE_RE, eachDate, MONTH_RE, monthRange, witNow } from '../utils/time';
 
 /** Rekap upah berdasarkan kehadiran — khusus Super Admin. */
 const router = Router();
@@ -21,16 +21,37 @@ router.use(requireRole('SUPER_ADMIN'));
 
 const defaultWage = (role: string, s: PayrollSettings) => (role === 'KOORDINATOR' ? s.defaultWageKoordinator : s.defaultWageKaryawan);
 
-/** Hitung satu bulan: karyawan aktif + yang punya jadwal di bulan itu (mis. sudah keluar di tengah bulan). */
-async function monthData(month: string) {
-  const { from, to } = monthRange(month);
+/**
+ * Upah pokok untuk periode pilihan sendiri:
+ *  - PENUH: periode dianggap satu periode gaji (mis. 23 Okt – 22 Nov) → upah pokok sebulan penuh.
+ *  - PROPORSIONAL: upah pokok × jumlah hari kalender periode ÷ 30 (maks. upah sebulan), untuk periode pendek.
+ */
+export type WageMode = 'PENUH' | 'PROPORSIONAL';
+
+interface Period {
+  from: string;
+  to: string;
+  label: string;
+  /** true = rentang tanggal pilihan sendiri (bukan satu bulan kalender) */
+  isRange: boolean;
+  wageMode: WageMode;
+}
+
+/** Hitung satu bulan kalender. */
+const monthData = (month: string) => periodData({ ...monthRange(month), label: fmtMonth(month), isRange: false, wageMode: 'PENUH' });
+
+/** Hitung satu periode: karyawan aktif + yang punya jadwal di periode itu (mis. sudah keluar di tengah periode). */
+async function periodData(p: Period) {
+  const { from, to } = p;
   const today = witNow().date;
   const until = to > today ? today : to;
-  if (from > today) throw new HttpError(400, 'Bulan tersebut belum berjalan');
+  if (from > today) throw new HttpError(400, p.isRange ? 'Tanggal awal periode belum berjalan' : 'Bulan tersebut belum berjalan');
+  const periodDays = eachDate(from, to).length;
+  const wageFor = (monthly: number) => (p.wageMode === 'PROPORSIONAL' ? Math.min(monthly, Math.round((monthly * periodDays) / 30)) : monthly);
   const [s, wages, recap, shifts, kop] = await Promise.all([getPayrollSettings(), EmployeeWage.findAll(), buildRecap(from, until), loadShifts(), getDisciplineSettings()]);
   const active = new Set((await User.findAll({ where: { isActive: true }, attributes: ['id'] })).map((u) => u.id));
   const wageOf = new Map(wages.map((w) => [w.userId, w.baseWage]));
-  // Hari kerja terjadwal sebulan penuh (roster, tanpa Off & hari libur) — dasar upah per hari
+  // Hari kerja terjadwal sepanjang periode (roster, tanpa Off & hari libur) — dasar upah per hari
   const [sched, holidays] = await Promise.all([
     EmployeeSchedule.findAll({ where: { date: { [Op.between]: [from, to] }, shiftId: { [Op.ne]: null } }, attributes: ['userId', 'date'] }),
     Holiday.findAll({ where: { date: { [Op.between]: [from, to] } }, attributes: ['date'] }),
@@ -40,15 +61,35 @@ async function monthData(month: string) {
   for (const x of sched) if (!holiday.has(x.date)) scheduled.set(x.userId, (scheduled.get(x.userId) ?? 0) + 1);
   const inputs = recap
     .filter((r) => active.has(r.user.id) || r.summary.hariKerja > 0)
-    .map((r) => ({ user: { id: r.user.id, fullName: r.user.fullName, nik: r.user.nik, role: r.user.role }, baseWage: wageOf.get(r.user.id) ?? defaultWage(r.user.role, s), summary: r.summary, days: r.days, scheduledDays: scheduled.get(r.user.id) ?? 0 }));
+    .map((r) => ({ user: { id: r.user.id, fullName: r.user.fullName, nik: r.user.nik, role: r.user.role }, baseWage: wageFor(wageOf.get(r.user.id) ?? defaultWage(r.user.role, s)), summary: r.summary, days: r.days, scheduledDays: scheduled.get(r.user.id) ?? 0 }));
   const banks = new Map((await EmployeeBank.findAll()).map((b) => [b.userId, b]));
   const rows = computePayroll(inputs, s, new Map([...shifts.values()].map((sh) => [sh.id, sh.startTime]))).map((r) => ({
     ...r,
     bank: { name: banks.get(r.user.id)?.bankName ?? null, account: banks.get(r.user.id)?.accountNumber ?? null },
   }));
-  const meta = (printedBy: string): PayrollMeta => ({ monthLabel: fmtMonth(month), until: to > today ? today : null, settings: s, kop, printedBy, printedAt: today });
-  return { rows, settings: s, meta, until, partial: to > today };
+  const meta = (printedBy: string): PayrollMeta => ({
+    monthLabel: p.label,
+    periodKind: p.isRange ? 'RANGE' : 'MONTH',
+    wageNote: p.isRange ? (p.wageMode === 'PROPORSIONAL' ? `Upah pokok proporsional: ${periodDays} hari ÷ 30 × upah sebulan` : 'Upah pokok penuh untuk satu periode gaji') : undefined,
+    until: to > today ? today : null,
+    settings: s,
+    kop,
+    printedBy,
+    printedAt: today,
+  });
+  return { rows, settings: s, meta, until, partial: to > today, label: p.label, periodDays };
 }
+
+/** Periode pilihan sendiri dari query: ?from=YYYY-MM-DD&to=YYYY-MM-DD&wage=PENUH|PROPORSIONAL */
+function rangeParam(q: unknown): Period {
+  const v = z
+    .object({ from: z.string().regex(DATE_RE, 'Tanggal awal tidak valid'), to: z.string().regex(DATE_RE, 'Tanggal akhir tidak valid'), wage: z.enum(['PENUH', 'PROPORSIONAL']).default('PENUH') })
+    .parse(q);
+  if (v.to < v.from) throw new HttpError(400, 'Tanggal akhir harus sesudah tanggal awal');
+  if (eachDate(v.from, v.to).length > 62) throw new HttpError(400, 'Rentang paling lama 62 hari');
+  return { from: v.from, to: v.to, label: `${fmtLongDate(v.from)} – ${fmtLongDate(v.to)}`, isRange: true, wageMode: v.wage };
+}
+const rangeFile = (p: Period) => `${p.from}_sd_${p.to}`;
 
 const monthParam = (v: unknown) => z.string().regex(MONTH_RE, 'Format bulan YYYY-MM').parse(v);
 
@@ -151,6 +192,53 @@ router.get(
     const row = rows.find((r) => r.user.id === Number(req.params.userId));
     if (!row?.rank) throw new HttpError(404, 'Karyawan ini bukan Petugas Terbaik di bulan tersebut');
     sendCertificatePdf(res, row, meta(currentUser(req).fullName), `piagam_${month}_${row.user.fullName.replace(/[^\w]+/g, '-')}.pdf`);
+  }),
+);
+
+// ── Rentang tanggal pilihan sendiri ──
+router.get(
+  '/range',
+  ah(async (req, res) => {
+    const { rows, settings, until, partial, label, periodDays } = await periodData(rangeParam(req.query));
+    res.json({ rows, settings, until, partial, label, periodDays, publication: null });
+  }),
+);
+
+router.get(
+  '/range/pdf',
+  ah(async (req, res) => {
+    const p = rangeParam(req.query);
+    const { rows, meta } = await periodData(p);
+    sendPayrollPdf(res, rows, meta(currentUser(req).fullName), `rekap-upah-kehadiran_${rangeFile(p)}.pdf`, 'all');
+  }),
+);
+
+router.get(
+  '/range/paylist.pdf',
+  ah(async (req, res) => {
+    const p = rangeParam(req.query);
+    const { rows, meta } = await periodData(p);
+    sendPayListPdf(res, rows, meta(currentUser(req).fullName), `daftar-gaji_${rangeFile(p)}.pdf`);
+  }),
+);
+
+router.get(
+  '/range/paylist.xlsx',
+  ah(async (req, res) => {
+    const p = rangeParam(req.query);
+    const { rows, meta } = await periodData(p);
+    await sendPayListXlsx(res, rows, meta(currentUser(req).fullName), `daftar-gaji_${rangeFile(p)}.xlsx`);
+  }),
+);
+
+router.get(
+  '/range/slip/:userId',
+  ah(async (req, res) => {
+    const p = rangeParam(req.query);
+    const { rows, meta } = await periodData(p);
+    const row = rows.find((r) => r.user.id === Number(req.params.userId));
+    if (!row) throw new HttpError(404, 'Karyawan tidak ditemukan di periode ini');
+    sendPayrollPdf(res, [row], meta(currentUser(req).fullName), `slip-upah_${rangeFile(p)}_${row.user.fullName.replace(/[^\w]+/g, '-')}.pdf`, 'single');
   }),
 );
 
