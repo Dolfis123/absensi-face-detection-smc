@@ -209,15 +209,12 @@ export function sendPayListPdf(res: Response, rows: PayListRow[], m: PayrollMeta
   // Tanda tangan
   const sg = signer(m);
   const sy = Math.max(y + 10, Math.min(doc.page.height - 120, y + 10));
-  doc.font('Helvetica').fontSize(9).fillColor(INK).text('Mengetahui,', x, sy, { width: 200 });
-  doc.text(m.kop.companyName, x, doc.y + 1, { width: 200 });
-  doc.font('Helvetica-Bold').text(sg.name || '(.................................)', x, sy + 62, { width: 200, underline: !!sg.name });
-  doc.font('Helvetica').text(sg.title, x, doc.y + 1, { width: 200 });
-  const rx = x + w - 220;
-  doc.text(signDate(m.kop, fmtLongDate(m.printedAt)), rx, sy, { width: 220, align: 'center' });
-  doc.text('Dibuat oleh,', rx, doc.y + 1, { width: 220, align: 'center' });
-  doc.font('Helvetica-Bold').text(m.kop.hrdName && m.kop.hrdName !== sg.name ? m.kop.hrdName : '(.................................)', rx, sy + 62, { width: 220, align: 'center' });
-  doc.font('Helvetica').text(m.kop.hrdName && m.kop.hrdName !== sg.name ? m.kop.hrdTitle : 'HRD / Admin', rx, doc.y + 1, { width: 220, align: 'center' });
+  // Hanya penanda tangan "Mengetahui" (kolom "Dibuat oleh" ditiadakan)
+  doc.font('Helvetica').fontSize(9).fillColor(INK).text(signDate(m.kop, fmtLongDate(m.printedAt)), x, sy, { width: 220 });
+  doc.text('Mengetahui,', x, doc.y + 1, { width: 220 });
+  doc.text(m.kop.companyName, x, doc.y + 1, { width: 220 });
+  doc.font('Helvetica-Bold').text(sg.name || '(.................................)', x, sy + 72, { width: 220, underline: !!sg.name });
+  doc.font('Helvetica').text(sg.title, x, doc.y + 1, { width: 220 });
 
   // Margin bawah dinolkan sementara supaya catatan kaki tidak memicu halaman kosong baru
   const bottom = doc.page.margins.bottom;
