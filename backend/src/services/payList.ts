@@ -69,11 +69,12 @@ const notes = (m: PayrollMeta, rows: PayListRow[]) => {
       ? `Potongan absensi = hari mangkir (Alfa) × ${md?.mode === 'NOMINAL' ? `Rp ${md.amount.toLocaleString('id-ID')} (nominal tetap per hari)` : 'upah per hari (Upah Pokok ÷ hari kerja terjadwal bulan itu)'}, sesuai PKWT Pasal 8 (no work no pay)` +
         (m.settings.lateDeduction.enabled ? ', ditambah potongan terlambat.' : '.')
       : 'Potongan mangkir tidak diberlakukan' + (m.settings.lateDeduction.enabled ? '; potongan absensi hanya dari keterlambatan.' : '.'),
-    m.settings.bpjs?.enabled
-      ? 'Iuran BPJS dihitung dari upah pokok penuh. Iuran yang ditanggung perusahaan tidak mengurangi gaji bersih.'
-      : 'Potongan BPJS tidak diberlakukan.',
-    'PPh 21 tarif efektif 0% untuk penghasilan bruto sebulan s.d. Rp 5.400.000 (TER kategori A).',
   ];
+  // Catatan BPJS & PPh 21 hanya bila BPJS aktif (selama mati tidak perlu ditulis)
+  if (m.settings.bpjs?.enabled) {
+    out.push('Iuran BPJS dihitung dari upah pokok penuh. Iuran yang ditanggung perusahaan tidak mengurangi gaji bersih.');
+    out.push('PPh 21 tarif efektif 0% untuk penghasilan bruto sebulan s.d. Rp 5.400.000 (TER kategori A).');
+  }
   if (rows.some((r) => r.pph21Check)) out.push('Ada karyawan dengan bruto di atas Rp 5.400.000: PPh 21-nya perlu dihitung HRD.');
   if (m.until) out.push(`Bulan masih berjalan: data kehadiran s.d. ${fmtLongDate(m.until)}; angka belum final.`);
   return out;

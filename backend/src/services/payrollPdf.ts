@@ -185,9 +185,9 @@ function rekapPage(doc: PDFKit.PDFDocument, rows: PayRow[], m: PayrollMeta) {
       ? `Potongan terlambat DIBERLAKUKAN: ${lateRuleText(s)}.`
       : `Potongan terlambat TIDAK DIBERLAKUKAN. Angka dalam kurung adalah simulasi bila aturan (${lateRuleText(s)}) diberlakukan; tidak mengurangi upah.`,
     `Bonus: kehadiran sempurna ${s.perfectBonus.enabled ? rupiah(s.perfectBonus.amount) : 'tidak aktif'}; Petugas Terbaik ${s.bestEmployee.enabled ? s.bestEmployee.amounts.slice(0, s.bestEmployee.count).map((a, i) => `peringkat ${i + 1} ${rupiah(a)}`).join(', ') : 'tidak aktif'}.`,
-    s.bpjs?.enabled
-      ? `Gaji bersih = upah setelah potongan kehadiran + bonus − BPJS bagian pekerja (Kesehatan ${s.bpjs.employee.kesehatan}%, JHT ${s.bpjs.employee.jht}%, JP ${s.bpjs.employee.jp}% dari upah pokok) − PPh 21 (0% s.d. bruto Rp 5.400.000).`
-      : 'Potongan BPJS tidak dihitung di sistem (dimatikan di Pengaturan).',
+    ...(s.bpjs?.enabled
+      ? [`Gaji bersih = upah setelah potongan kehadiran + bonus − BPJS bagian pekerja (Kesehatan ${s.bpjs.employee.kesehatan}%, JHT ${s.bpjs.employee.jht}%, JP ${s.bpjs.employee.jp}% dari upah pokok) − PPh 21 (0% s.d. bruto Rp 5.400.000).`]
+      : []),
   ];
   doc.font('Helvetica').fontSize(8).fillColor(MUTED);
   for (const n of notes) {
@@ -318,7 +318,8 @@ function slipPage(doc: PDFKit.PDFDocument, r: PayRow, m: PayrollMeta, linked: bo
     sub('BPJS JHT', bp ? `${bp.jht}% × upah pokok` : '', be.jht ? `- ${rupiah(be.jht)}` : '—');
     sub('BPJS JP', bp ? `${bp.jp}% × upah pokok` : '', be.jp ? `- ${rupiah(be.jp)}` : '—');
     }
-    sub('PPh 21', r.pph21Check ? 'Dihitung HRD (bruto di atas Rp 5.400.000)' : 'Tarif efektif 0% (bruto s.d. Rp 5.400.000)', r.pph21 ? `- ${rupiah(r.pph21)}` : '—');
+    // Baris PPh 21 hanya bila BPJS aktif atau PPh perlu dihitung (selama gaji di bawah batas & BPJS mati tidak ditampilkan)
+    if (s.bpjs?.enabled || r.pph21Check || r.pph21) sub('PPh 21', r.pph21Check ? 'Dihitung HRD (bruto di atas Rp 5.400.000)' : 'Tarif efektif 0% (bruto s.d. Rp 5.400.000)', r.pph21 ? `- ${rupiah(r.pph21)}` : '—');
     doc.rect(x, y + 4, w, 26).fill('#eef2f7');
     doc.font('Helvetica-Bold').fontSize(10.5).fillColor(BRAND).text('GAJI BERSIH DITERIMA', x + 8, y + 12, { width: w - 140 });
     doc.text(rupiah(r.netPay), x + w - 130, y + 12, { width: 122, align: 'right' });
