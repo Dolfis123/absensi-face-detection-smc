@@ -874,6 +874,23 @@ EmployeeWage.init(
   { sequelize, tableName: 'employee_wages', createdAt: false },
 );
 
+/** Rekening bank untuk transfer gaji (tabel sendiri; tidak menyentuh tabel users / data wajah). */
+export class EmployeeBank extends Model<InferAttributes<EmployeeBank>, InferCreationAttributes<EmployeeBank>> {
+  declare userId: number;
+  declare bankName: string | null;
+  declare accountNumber: string | null;
+  declare updatedAt: CreationOptional<Date>;
+}
+EmployeeBank.init(
+  {
+    userId: { type: DataTypes.INTEGER.UNSIGNED, primaryKey: true, references: { model: 'users', key: 'id' } },
+    bankName: { type: DataTypes.STRING(60), allowNull: true },
+    accountNumber: { type: DataTypes.STRING(40), allowNull: true },
+    updatedAt: DataTypes.DATE,
+  },
+  { sequelize, tableName: 'employee_banks', createdAt: false },
+);
+
 // ───────────────────────────── Tandai Tidak Bekerja (khusus Super Admin) ─────────────────────────────
 /**
  * Petugas yang absen tetapi tidak benar-benar bekerja (mis. hanya datang absen lalu pulang).

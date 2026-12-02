@@ -2,10 +2,11 @@ import { Router } from 'express';
 import { z } from 'zod';
 import { currentUser, requireRole } from '../middleware/auth';
 import { Op } from 'sequelize';
-import { ATTENDEE_ROLES, EmployeeSchedule, EmployeeWage, Holiday, PayrollPublication, User } from '../models';
+import { ATTENDEE_ROLES, EmployeeBank, EmployeeSchedule, EmployeeWage, Holiday, PayrollPublication, User } from '../models';
 import { getDisciplineSettings } from '../services/discipline';
 import { computePayroll, getPayrollSettings, PayrollSettings, savePayrollSettings } from '../services/payroll';
 import { PayrollMeta, sendCertificatePdf, sendPayrollPdf } from '../services/payrollPdf';
+import { sendPayListPdf, sendPayListXlsx } from '../services/payList';
 import { fmtMonth } from '../services/pdfReport';
 import { receiptsFor } from '../services/receipts';
 import { getTestAccountIds } from '../services/testAccounts';
@@ -40,7 +41,11 @@ async function monthData(month: string) {
   const inputs = recap
     .filter((r) => active.has(r.user.id) || r.summary.hariKerja > 0)
     .map((r) => ({ user: { id: r.user.id, fullName: r.user.fullName, nik: r.user.nik, role: r.user.role }, baseWage: wageOf.get(r.user.id) ?? defaultWage(r.user.role, s), summary: r.summary, days: r.days, scheduledDays: scheduled.get(r.user.id) ?? 0 }));
-  const rows = computePayroll(inputs, s, new Map([...shifts.values()].map((sh) => [sh.id, sh.startTime])));
+  const banks = new Map((await EmployeeBank.findAll()).map((b) => [b.userId, b]));
+  const rows = computePayroll(inputs, s, new Map([...shifts.values()].map((sh) => [sh.id, sh.startTime]))).map((r) => ({
+    ...r,
+    bank: { name: banks.get(r.user.id)?.bankName ?? null, account: banks.get(r.user.id)?.accountNumber ?? null },
+  }));
   const meta = (printedBy: string): PayrollMeta => ({ monthLabel: fmtMonth(month), until: to > today ? today : null, settings: s, kop, printedBy, printedAt: today });
   return { rows, settings: s, meta, until, partial: to > today };
 }
@@ -119,6 +124,25 @@ router.get(
   }),
 );
 
+/** Daftar Pembayaran Gaji (gaji pokok, insentif, potongan, BPJS, gaji bersih, rekening) — PDF untuk ditandatangani. */
+router.get(
+  '/months/:month/paylist.pdf',
+  ah(async (req, res) => {
+    const month = monthParam(req.params.month);
+    const { rows, meta } = await monthData(month);
+    sendPayListPdf(res, rows, meta(currentUser(req).fullName), `daftar-gaji_${month}.pdf`);
+  }),
+);
+
+router.get(
+  '/months/:month/paylist.xlsx',
+  ah(async (req, res) => {
+    const month = monthParam(req.params.month);
+    const { rows, meta } = await monthData(month);
+    await sendPayListXlsx(res, rows, meta(currentUser(req).fullName), `daftar-gaji_${month}.xlsx`);
+  }),
+);
+
 router.get(
   '/months/:month/certificate/:userId',
   ah(async (req, res) => {
@@ -142,6 +166,7 @@ router.get(
     ]);
     const users = allUsers.filter((u) => !testIds.has(u.id));
     const wageOf = new Map(wages.map((w) => [w.userId, w.baseWage]));
+    const banks = new Map((await EmployeeBank.findAll()).map((b) => [b.userId, b]));
     res.json(
       users.map((u) => ({
         userId: u.id,
@@ -150,6 +175,8 @@ router.get(
         role: u.role,
         baseWage: wageOf.get(u.id) ?? defaultWage(u.role, s),
         custom: wageOf.has(u.id),
+        bankName: banks.get(u.id)?.bankName ?? '',
+        bankAccount: banks.get(u.id)?.accountNumber ?? '',
       })),
     );
   }),
@@ -166,6 +193,22 @@ router.put(
   }),
 );
 
+router.put(
+  '/wages/:userId/bank',
+  ah(async (req, res) => {
+    const b = z
+      .object({
+        bankName: z.string().trim().max(60),
+        accountNumber: z.string().trim().max(40).regex(/^[0-9 .-]*$/, 'Nomor rekening hanya angka'),
+      })
+      .parse(req.body);
+    const user = await User.findByPk(Number(req.params.userId));
+    if (!user || !(ATTENDEE_ROLES as readonly string[]).includes(user.role)) throw new HttpError(404, 'Karyawan tidak ditemukan');
+    await EmployeeBank.upsert({ userId: user.id, bankName: b.bankName || null, accountNumber: b.accountNumber.replace(/\s+/g, '') || null });
+    res.json({ ok: true });
+  }),
+);
+
 // ── Pengaturan ──
 router.get(
   '/settings',
@@ -178,15 +221,23 @@ router.put(
   '/settings',
   ah(async (req, res) => {
     const money = z.number().int().min(0).max(100_000_000);
+    const pct = z.number().min(0).max(20);
     const body: PayrollSettings = z
       .object({
         dailyBasis: z.enum(['JADWAL', 'TETAP']),
+        mangkirDeduction: z.object({ enabled: z.boolean(), mode: z.enum(['UPAH_HARIAN', 'NOMINAL']), amount: money }),
         divisor: z.number().int().min(1).max(31),
         defaultWageKaryawan: money,
         defaultWageKoordinator: money,
         lateDeduction: z.object({ enabled: z.boolean(), perCount: z.number().int().min(1).max(31), days: z.number().int().min(1).max(5) }),
         perfectBonus: z.object({ enabled: z.boolean(), amount: money, allowLeave: z.boolean() }),
         bestEmployee: z.object({ enabled: z.boolean(), count: z.number().int().min(0).max(5), amounts: z.array(money).max(5) }),
+        bpjs: z.object({
+          enabled: z.boolean(),
+          employee: z.object({ kesehatan: pct, jht: pct, jp: pct }),
+          company: z.object({ kesehatan: pct, jht: pct, jp: pct, jkk: pct, jkm: pct }),
+        }),
+        payslipSigner: z.object({ name: z.string().trim().max(100), title: z.string().trim().max(100) }),
       })
       .parse(req.body);
     await savePayrollSettings(body, currentUser(req).id);

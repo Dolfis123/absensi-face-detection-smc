@@ -175,7 +175,8 @@ router.get(
           monthLabel: fmtMonth(p.month),
           version: p.version,
           publishedAt: p.publishedAt,
-          takeHome: row.takeHome,
+          // Gaji bersih (setelah BPJS); slip lama sebelum ada BPJS memakai jumlah diterima
+          takeHome: row.netPay ?? row.takeHome,
           totalDeduction: row.totalDeduction,
           totalBonus: row.totalBonus,
           alfa: row.alfa,

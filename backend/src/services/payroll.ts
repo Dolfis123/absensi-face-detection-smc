@@ -9,7 +9,11 @@
  *  - Terlambat: setiap N kali dalam sebulan → dipotong M × upah per hari. MATI secara bawaan karena
  *    PKWT belum mengaturnya; selama mati hanya ditampilkan sebagai simulasi, tidak mengurangi upah.
  *  - Bonus kehadiran sempurna & Petugas Terbaik Bulan Ini (penambah, nominal diatur Super Admin).
- * BPJS dan PPh tidak dihitung di sini (urusan HRD).
+ *  - BPJS bagian pekerja (Kesehatan 1%, JHT 2%, JP 1%) dipotong dari upah; iuran bagian perusahaan
+ *    (Kesehatan 4%, JHT 3,7%, JP 2%, JKK, JKM) dicatat terpisah. Dasar iuran = upah pokok penuh
+ *    (tidak berkurang karena mangkir). Persentase bisa diubah di Pengaturan.
+ *  - PPh 21 (TER kategori A): 0% untuk penghasilan bruto sebulan s.d. Rp 5.400.000; di atas itu
+ *    ditandai untuk dihitung HRD.
  */
 import { AppSetting, Role, sequelize, ShiftChangeLog } from '../models';
 import type { DayRecord, Summary } from './recapService';
@@ -17,24 +21,51 @@ import type { DayRecord, Summary } from './recapService';
 /** JADWAL = ÷ hari kerja terjadwal bulan itu (per karyawan); TETAP = ÷ angka `divisor` */
 export type DailyBasis = 'JADWAL' | 'TETAP';
 
+export interface BpjsSettings {
+  enabled: boolean;
+  /** Persen dari upah pokok, dipotong dari upah pekerja */
+  employee: { kesehatan: number; jht: number; jp: number };
+  /** Persen dari upah pokok, ditanggung perusahaan (tidak mengurangi upah) */
+  company: { kesehatan: number; jht: number; jp: number; jkk: number; jkm: number };
+}
+
+/** Potongan per hari mangkir: sama dengan upah per hari, atau nominal tetap yang diatur sendiri */
+export type MangkirMode = 'UPAH_HARIAN' | 'NOMINAL';
+
 export interface PayrollSettings {
   dailyBasis: DailyBasis;
+  /** Potongan mangkir (Alfa) — bisa dimatikan; per hari = upah per hari atau nominal tetap */
+  mangkirDeduction: { enabled: boolean; mode: MangkirMode; amount: number };
   divisor: number;
   defaultWageKaryawan: number;
   defaultWageKoordinator: number;
   lateDeduction: { enabled: boolean; perCount: number; days: number };
   perfectBonus: { enabled: boolean; amount: number; allowLeave: boolean };
   bestEmployee: { enabled: boolean; count: number; amounts: number[] };
+  bpjs: BpjsSettings;
+  /** Penanda tangan "Mengetahui" pada Daftar Pembayaran Gaji; kosong = memakai HRD di Profil Perusahaan */
+  payslipSigner: { name: string; title: string };
 }
+
+/** Batas bruto sebulan yang masih kena tarif efektif PPh 21 0% (TER kategori A, PP 58/2023) */
+export const PPH21_ZERO_LIMIT = 5_400_000;
 
 export const DEFAULT_PAYROLL: PayrollSettings = {
   dailyBasis: 'JADWAL',
+  mangkirDeduction: { enabled: true, mode: 'UPAH_HARIAN', amount: 100_000 },
   divisor: 25,
   defaultWageKaryawan: 2_500_000,
   defaultWageKoordinator: 4_000_000,
   lateDeduction: { enabled: false, perCount: 5, days: 1 },
   perfectBonus: { enabled: true, amount: 0, allowLeave: false },
   bestEmployee: { enabled: true, count: 3, amounts: [0, 0, 0] },
+  // BPJS tersedia tetapi MATI secara bawaan (gaji dibayar penuh tanpa potongan BPJS sampai diaktifkan)
+  bpjs: {
+    enabled: false,
+    employee: { kesehatan: 1, jht: 2, jp: 1 },
+    company: { kesehatan: 4, jht: 3.7, jp: 2, jkk: 0.24, jkm: 0.3 },
+  },
+  payslipSigner: { name: '', title: 'Direktur' },
 };
 
 const KEY = 'payrollSettings';
@@ -47,9 +78,17 @@ export async function getPayrollSettings(): Promise<PayrollSettings> {
     return {
       ...DEFAULT_PAYROLL,
       ...v,
+      mangkirDeduction: { ...DEFAULT_PAYROLL.mangkirDeduction, ...v.mangkirDeduction },
       lateDeduction: { ...DEFAULT_PAYROLL.lateDeduction, ...v.lateDeduction },
       perfectBonus: { ...DEFAULT_PAYROLL.perfectBonus, ...v.perfectBonus },
       bestEmployee: { ...DEFAULT_PAYROLL.bestEmployee, ...v.bestEmployee },
+      bpjs: {
+        ...DEFAULT_PAYROLL.bpjs,
+        ...v.bpjs,
+        employee: { ...DEFAULT_PAYROLL.bpjs.employee, ...v.bpjs?.employee },
+        company: { ...DEFAULT_PAYROLL.bpjs.company, ...v.bpjs?.company },
+      },
+      payslipSigner: { ...DEFAULT_PAYROLL.payslipSigner, ...v.payslipSigner },
     };
   } catch {
     return DEFAULT_PAYROLL;
@@ -100,6 +139,8 @@ export interface PayRow {
   alfaDates: string[];
   lateDates: string[];
   absenSekaliDates: string[];
+  /** Potongan untuk 1 hari mangkir (0 bila potongan mangkir dimatikan) */
+  deductPerDay: number;
   deductMangkir: number;
   /** Potongan terlambat menurut aturan (selalu dihitung); hanya mengurangi upah bila diaktifkan */
   lateUnits: number;
@@ -111,9 +152,32 @@ export interface PayRow {
   bonusRank: number;
   totalDeduction: number;
   totalBonus: number;
+  /** Upah setelah potongan kehadiran + bonus, sebelum BPJS & PPh */
   takeHome: number;
   /** Potongan melebihi separuh upah pokok — perlu diperiksa HRD */
   heavyDeduction: boolean;
+  /** Upah pokok + bonus/insentif (jumlah kotor) */
+  gross: number;
+  /** Iuran BPJS bagian pekerja (dipotong dari upah) */
+  bpjsEmployee: { kesehatan: number; jht: number; jp: number; total: number };
+  /** Iuran BPJS bagian perusahaan (tidak mengurangi upah) */
+  bpjsCompany: { kesehatan: number; jht: number; jp: number; jkk: number; jkm: number; total: number };
+  pph21: number;
+  /** Bruto di atas batas TER 0% → PPh 21 perlu dihitung HRD */
+  pph21Check: boolean;
+  /** Gaji bersih yang ditransfer = takeHome − BPJS pekerja − PPh 21 */
+  netPay: number;
+}
+
+/** Iuran BPJS dari upah pokok penuh (dibulatkan per komponen). */
+export function bpjsOf(baseWage: number, b: BpjsSettings) {
+  const pct = (p: number) => (b.enabled ? Math.round((baseWage * p) / 100) : 0);
+  const e = { kesehatan: pct(b.employee.kesehatan), jht: pct(b.employee.jht), jp: pct(b.employee.jp) };
+  const c = { kesehatan: pct(b.company.kesehatan), jht: pct(b.company.jht), jp: pct(b.company.jp), jkk: pct(b.company.jkk), jkm: pct(b.company.jkm) };
+  return {
+    employee: { ...e, total: e.kesehatan + e.jht + e.jp },
+    company: { ...c, total: c.kesehatan + c.jht + c.jp + c.jkk + c.jkm },
+  };
 }
 
 /** Hitung rekap upah satu bulan dari data kehadiran. Fungsi murni (tanpa database). */
@@ -133,7 +197,9 @@ export function computePayroll(inputs: PayInput[], s: PayrollSettings, shiftStar
     // Dihitung dari upah pokok langsung supaya tidak ada selisih pembulatan (mis. 7 × 166.667)
     const perDays = (n: number) => (divisor > 0 ? Math.round((baseWage * n) / divisor) : 0);
     const lateSimulated = perDays(lateUnits);
-    const deductMangkir = perDays(alfaDates.length);
+    const md = s.mangkirDeduction ?? DEFAULT_PAYROLL.mangkirDeduction;
+    const deductPerDay = !md.enabled ? 0 : md.mode === 'NOMINAL' ? md.amount : dailyWage;
+    const deductMangkir = !md.enabled ? 0 : md.mode === 'NOMINAL' ? md.amount * alfaDates.length : perDays(alfaDates.length);
     const deductLate = s.lateDeduction.enabled ? lateSimulated : 0;
     const leaveDays = summary.izin + summary.sakit + summary.cuti;
     const perfect = summary.hariKerja > 0 && alfaDates.length === 0 && lateDates.length === 0 && absenSekaliDates.length === 0 && (s.perfectBonus.allowLeave || leaveDays === 0);
@@ -155,6 +221,7 @@ export function computePayroll(inputs: PayInput[], s: PayrollSettings, shiftStar
       alfaDates,
       lateDates,
       absenSekaliDates,
+      deductPerDay,
       deductMangkir,
       lateUnits,
       lateSimulated,
@@ -167,6 +234,12 @@ export function computePayroll(inputs: PayInput[], s: PayrollSettings, shiftStar
       totalBonus: 0,
       takeHome: 0,
       heavyDeduction: false,
+      gross: 0,
+      bpjsEmployee: { kesehatan: 0, jht: 0, jp: 0, total: 0 },
+      bpjsCompany: { kesehatan: 0, jht: 0, jp: 0, jkk: 0, jkm: 0, total: 0 },
+      pph21: 0,
+      pph21Check: false,
+      netPay: 0,
     };
   });
 
@@ -198,6 +271,15 @@ export function computePayroll(inputs: PayInput[], s: PayrollSettings, shiftStar
     r.totalBonus = r.bonusPerfect + r.bonusRank;
     r.takeHome = r.baseWage - r.totalDeduction + r.totalBonus;
     r.heavyDeduction = r.totalDeduction > r.baseWage / 2;
+    r.gross = r.baseWage + r.totalBonus;
+    const b = bpjsOf(r.baseWage, s.bpjs ?? DEFAULT_PAYROLL.bpjs);
+    r.bpjsEmployee = b.employee;
+    r.bpjsCompany = b.company;
+    // Bruto PPh 21 = upah + bonus + iuran JKK/JKM/BPJS Kesehatan yang dibayar perusahaan
+    const bruto = r.takeHome + b.company.jkk + b.company.jkm + b.company.kesehatan;
+    r.pph21 = 0;
+    r.pph21Check = bruto > PPH21_ZERO_LIMIT;
+    r.netPay = r.takeHome - r.bpjsEmployee.total - r.pph21;
   }
   return rows.sort((a, b) => a.user.fullName.localeCompare(b.user.fullName));
 }

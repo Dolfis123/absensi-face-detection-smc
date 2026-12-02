@@ -8,12 +8,19 @@ import { Tabs } from '../parkir/shared';
 
 interface Settings {
   dailyBasis: 'JADWAL' | 'TETAP';
+  mangkirDeduction: { enabled: boolean; mode: 'UPAH_HARIAN' | 'NOMINAL'; amount: number };
   divisor: number;
   defaultWageKaryawan: number;
   defaultWageKoordinator: number;
   lateDeduction: { enabled: boolean; perCount: number; days: number };
   perfectBonus: { enabled: boolean; amount: number; allowLeave: boolean };
   bestEmployee: { enabled: boolean; count: number; amounts: number[] };
+  bpjs: {
+    enabled: boolean;
+    employee: { kesehatan: number; jht: number; jp: number };
+    company: { kesehatan: number; jht: number; jp: number; jkk: number; jkm: number };
+  };
+  payslipSigner: { name: string; title: string };
 }
 interface PayRow {
   user: { id: number; fullName: string; nik: string; role: Role };
@@ -30,6 +37,7 @@ interface PayRow {
   offDays: number;
   alfaDates: string[];
   lateDates: string[];
+  deductPerDay: number;
   deductMangkir: number;
   lateUnits: number;
   lateSimulated: number;
@@ -42,6 +50,12 @@ interface PayRow {
   totalBonus: number;
   takeHome: number;
   heavyDeduction: boolean;
+  gross: number;
+  bpjsEmployee: { kesehatan: number; jht: number; jp: number; total: number };
+  bpjsCompany: { total: number };
+  pph21Check: boolean;
+  netPay: number;
+  bank: { name: string | null; account: string | null };
 }
 interface Publication {
   id: number;
@@ -65,6 +79,8 @@ interface Wage {
   role: Role;
   baseWage: number;
   custom: boolean;
+  bankName: string;
+  bankAccount: string;
 }
 
 const when = (iso: string) => new Date(iso).toLocaleString('id-ID', { timeZone: 'Asia/Jayapura', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
@@ -128,6 +144,12 @@ function Rekap() {
           <Button icon="download" loading={busy === 'all'} disabled={!rows.length} onClick={() => dl(`/payroll/months/${month}/pdf`, `rekap-upah-kehadiran_${month}.pdf`, 'all')}>
             Unduh PDF Semua Petugas
           </Button>
+          <Button variant="secondary" icon="download" loading={busy === 'paylist'} disabled={!rows.length} onClick={() => dl(`/payroll/months/${month}/paylist.pdf`, `daftar-gaji_${month}.pdf`, 'paylist')}>
+            Daftar Gaji (PDF)
+          </Button>
+          <Button variant="secondary" icon="download" loading={busy === 'paylist-x'} disabled={!rows.length} onClick={() => dl(`/payroll/months/${month}/paylist.xlsx`, `daftar-gaji_${month}.xlsx`, 'paylist-x')}>
+            Daftar Gaji (Excel)
+          </Button>
           <p className="text-xs text-slate-500 sm:ml-auto sm:max-w-xs">
             PDF interaktif: klik nama di tabel rekap untuk melompat ke slip petugas; tiap slip punya tautan kembali dan daftar isi (bookmark).
           </p>
@@ -160,7 +182,13 @@ function Rekap() {
             <StatCard label="Total upah pokok" value={<span className="text-xl">{rp(sum((r) => r.baseWage))}</span>} icon="users" sub={`${rows.length} karyawan`} />
             <StatCard label="Total potongan" value={<span className="text-xl">{rp(sum((r) => r.totalDeduction))}</span>} icon="userX" tone="rose" sub={`${sum((r) => r.alfa)} hari mangkir`} />
             <StatCard label="Total bonus" value={<span className="text-xl">{rp(sum((r) => r.totalBonus))}</span>} icon="sparkles" tone="violet" sub={`${rows.filter((r) => r.perfect).length} hadir sempurna`} />
-            <StatCard label="Total dibayarkan" value={<span className="text-xl">{rp(sum((r) => r.takeHome))}</span>} icon="check" tone="green" sub="Belum termasuk BPJS / PPh" />
+            <StatCard
+              label="Total gaji bersih"
+              value={<span className="text-xl">{rp(sum((r) => r.netPay ?? r.takeHome))}</span>}
+              icon="check"
+              tone="green"
+              sub={s?.bpjs.enabled ? `Ditransfer ke karyawan · BPJS pekerja ${rp(sum((r) => r.bpjsEmployee?.total ?? 0))}` : 'Yang ditransfer ke karyawan'}
+            />
           </div>
 
           {best.length > 0 && (
@@ -205,7 +233,8 @@ function Rekap() {
                     <Th className="text-center">Izin/Sakit/Cuti</Th>
                     <Th className="text-right">Potongan</Th>
                     <Th className="text-right">Bonus</Th>
-                    <Th className="text-right">Diterima</Th>
+                    {s?.bpjs.enabled && <Th className="text-right">BPJS</Th>}
+                    <Th className="text-right">Gaji bersih</Th>
                     {data.publication && !data.publication.withdrawnAt && <Th>Slip</Th>}
                     <Th />
                   </tr>
@@ -228,7 +257,10 @@ function Rekap() {
                       </Td>
                       <Td className="whitespace-nowrap text-right">
                         {rp(r.baseWage)}
-                        <div className="text-xs text-slate-500" title={`Upah pokok ÷ ${r.divisor}`}>{rp(r.dailyWage)}/hari · ÷{r.divisor}</div>
+                        <div className="text-xs text-slate-500">
+                          Upah {rp(r.dailyWage)}/hari · ÷{r.divisor}
+                        </div>
+                        <div className="text-xs text-rose-700">{s?.mangkirDeduction.enabled ? `Potong ${rp(r.deductPerDay ?? r.dailyWage)}/hari Alfa` : 'Potongan Alfa mati'}</div>
                       </Td>
                       <Td className="text-center">
                         {r.present}/{r.workDays}
@@ -244,15 +276,27 @@ function Rekap() {
                       </Td>
                       <Td className="text-center">
                         <span className={r.alfa > 0 ? 'font-semibold text-rose-700' : ''}>{r.alfa} hari</span>
+                        {r.alfa > 0 && s?.mangkirDeduction.enabled && (
+                          <div className="whitespace-nowrap text-xs text-slate-500">
+                            {r.alfa} × {rp(r.deductPerDay ?? r.dailyWage)}
+                          </div>
+                        )}
                       </Td>
                       <Td className="text-center text-sm">
                         {r.leave.izin}/{r.leave.sakit}/{r.leave.cuti}
                       </Td>
                       <Td className="whitespace-nowrap text-right text-rose-700">{r.totalDeduction ? `-${rp(r.totalDeduction)}` : '-'}</Td>
                       <Td className="whitespace-nowrap text-right text-emerald-700">{r.totalBonus ? `+${rp(r.totalBonus)}` : '-'}</Td>
+                      {s?.bpjs.enabled && (
+                        <Td className="whitespace-nowrap text-right text-rose-700">{r.bpjsEmployee?.total ? `-${rp(r.bpjsEmployee.total)}` : '-'}</Td>
+                      )}
                       <Td className="whitespace-nowrap text-right font-semibold">
-                        {rp(r.takeHome)}
+                        {rp(r.netPay ?? r.takeHome)}
+                        <div className={`text-xs font-normal ${r.bank?.account ? 'text-slate-500' : 'text-amber-700'}`}>
+                          {r.bank?.account ? `${r.bank.name ? `${r.bank.name} ` : ''}${r.bank.account}` : 'Rekening belum diisi'}
+                        </div>
                         {r.heavyDeduction && <div className="text-xs font-normal text-rose-700">Potongan &gt; 50% — cek HRD</div>}
+                        {r.pph21Check && <div className="text-xs font-normal text-amber-700">PPh 21 dihitung HRD</div>}
                       </Td>
                       {data.publication && !data.publication.withdrawnAt && (
                         <Td className="whitespace-nowrap text-xs">
@@ -291,6 +335,23 @@ function UpahPokok() {
   const { data, error, loading, reload } = useLoad(() => api.get<Wage[]>('/payroll/wages'));
   const [edit, setEdit] = useState<Record<number, string>>({});
   const [saving, setSaving] = useState<number | null>(null);
+  const [bank, setBank] = useState<Record<number, { bankName: string; bankAccount: string }>>({});
+
+  async function saveBank(w: Wage) {
+    const b = bank[w.userId];
+    if (!b) return;
+    setSaving(w.userId);
+    try {
+      await api.put(`/payroll/wages/${w.userId}/bank`, { bankName: b.bankName, accountNumber: b.bankAccount });
+      toast(`Rekening ${w.fullName} disimpan`);
+      setBank(({ [w.userId]: _, ...rest }) => rest);
+      reload();
+    } catch (e) {
+      toast(errMsg(e), 'error');
+    } finally {
+      setSaving(null);
+    }
+  }
 
   async function save(w: Wage) {
     const v = Number((edit[w.userId] ?? '').replace(/\D/g, ''));
@@ -311,13 +372,14 @@ function UpahPokok() {
   if (loading && !data) return <Loading />;
   if (!data) return <Alert>{error}</Alert>;
   return (
-    <Card title="Upah pokok per karyawan" subtitle="Sesuai PKWT masing-masing. Yang belum diisi memakai upah bawaan per jabatan (atur di tab Pengaturan).">
+    <Card title="Upah pokok & rekening per karyawan" subtitle="Upah sesuai PKWT masing-masing; yang belum diisi memakai upah bawaan per jabatan (tab Pengaturan). Rekening dipakai di Daftar Gaji.">
       <Table>
         <thead>
           <tr>
             <Th>Karyawan</Th>
             <Th className="text-right">Upah pokok / bulan</Th>
-            <Th>Ubah</Th>
+            <Th>Ubah upah</Th>
+            <Th>Rekening bank</Th>
           </tr>
         </thead>
         <tbody className="divide-y divide-slate-100 bg-white">
@@ -340,6 +402,26 @@ function UpahPokok() {
                     onChange={(e) => setEdit({ ...edit, [w.userId]: e.target.value })}
                   />
                   <Button className="!px-3 !py-1.5 text-xs" disabled={!edit[w.userId]} loading={saving === w.userId} onClick={() => save(w)}>
+                    Simpan
+                  </Button>
+                </div>
+              </Td>
+              <Td>
+                <div className="flex flex-wrap items-center gap-2">
+                  <Input
+                    className="!w-28"
+                    placeholder="Nama bank"
+                    value={bank[w.userId]?.bankName ?? w.bankName}
+                    onChange={(e) => setBank({ ...bank, [w.userId]: { bankName: e.target.value, bankAccount: bank[w.userId]?.bankAccount ?? w.bankAccount } })}
+                  />
+                  <Input
+                    inputMode="numeric"
+                    className="!w-40"
+                    placeholder="No. rekening"
+                    value={bank[w.userId]?.bankAccount ?? w.bankAccount}
+                    onChange={(e) => setBank({ ...bank, [w.userId]: { bankName: bank[w.userId]?.bankName ?? w.bankName, bankAccount: e.target.value } })}
+                  />
+                  <Button variant="secondary" className="!px-3 !py-1.5 text-xs" disabled={!bank[w.userId]} loading={saving === w.userId} onClick={() => saveBank(w)}>
                     Simpan
                   </Button>
                 </div>
@@ -411,7 +493,30 @@ function Pengaturan() {
               <Input type="number" min={1} max={31} value={f.divisor} onChange={(e) => setF({ ...f, divisor: num(e.target.value) || 1 })} />
             </Field>
           )}
-          <p className="text-xs text-slate-500">Mangkir (Alfa) selalu dipotong 1× upah per hari untuk setiap hari mangkir (no work no pay).</p>
+          <p className="text-xs text-slate-500">Upah per hari dipakai sebagai dasar potongan mangkir & terlambat (lihat kartu Potongan mangkir).</p>
+        </div>
+      </Card>
+
+      <Card title="Potongan mangkir (Alfa)" subtitle="No work no pay — PKWT Pasal 8. Bisa dimatikan sementara.">
+        <div className="space-y-3">
+          {check('Potong upah untuk hari mangkir', f.mangkirDeduction.enabled, (b) => setF({ ...f, mangkirDeduction: { ...f.mangkirDeduction, enabled: b } }))}
+          <Field label="Potongan per hari mangkir">
+            <Select
+              value={f.mangkirDeduction.mode}
+              disabled={!f.mangkirDeduction.enabled}
+              onChange={(e) => setF({ ...f, mangkirDeduction: { ...f.mangkirDeduction, mode: e.target.value as Settings['mangkirDeduction']['mode'] } })}
+            >
+              <option value="UPAH_HARIAN">Sama dengan upah per hari</option>
+              <option value="NOMINAL">Nominal tetap (atur sendiri)</option>
+            </Select>
+          </Field>
+          {f.mangkirDeduction.mode === 'NOMINAL' &&
+            money('Potongan per hari mangkir (Rp)', f.mangkirDeduction.amount, (n) => setF({ ...f, mangkirDeduction: { ...f.mangkirDeduction, amount: n } }))}
+          <p className="text-sm text-slate-600">
+            {!f.mangkirDeduction.enabled
+              ? 'Mati: hari mangkir tetap tercatat, tetapi gaji tidak dipotong.'
+              : `Contoh Petugas Alfa 2 hari → dipotong 2 × ${rp(f.mangkirDeduction.mode === 'NOMINAL' ? f.mangkirDeduction.amount : daily)} = ${rp(2 * (f.mangkirDeduction.mode === 'NOMINAL' ? f.mangkirDeduction.amount : daily))}.`}
+          </p>
         </div>
       </Card>
 
@@ -469,6 +574,44 @@ function Pengaturan() {
             Syarat: tidak mangkir dan terlambat kurang dari {f.lateDeduction.perCount}×. Urutan: hadir sempurna, paling sedikit terlambat, absen sekali, izin/cuti, masalah
             istirahat, persentase tepat waktu, lalu rata-rata datang paling awal.
           </p>
+        </div>
+      </Card>
+
+      <Card title="Potongan BPJS" subtitle="Bawaan: mati. Bila diaktifkan: persen dari upah pokok penuh; bagian pekerja dipotong dari gaji, bagian perusahaan hanya dicatat.">
+        <div className="space-y-3">
+          {check('Aktifkan potongan BPJS', f.bpjs.enabled, (b) => setF({ ...f, bpjs: { ...f.bpjs, enabled: b } }))}
+          <p className="text-sm font-medium text-slate-700">Dipotong dari gaji pekerja</p>
+          <div className="grid grid-cols-3 gap-2">
+            {(['kesehatan', 'jht', 'jp'] as const).map((k) => (
+              <Field key={k} label={k === 'kesehatan' ? 'Kesehatan %' : `${k.toUpperCase()} %`}>
+                <Input type="number" step="0.01" min={0} max={20} value={f.bpjs.employee[k]} onChange={(e) => setF({ ...f, bpjs: { ...f.bpjs, employee: { ...f.bpjs.employee, [k]: Number(e.target.value) || 0 } } })} />
+              </Field>
+            ))}
+          </div>
+          <p className="text-sm font-medium text-slate-700">Ditanggung perusahaan</p>
+          <div className="grid grid-cols-3 gap-2 sm:grid-cols-5">
+            {(['kesehatan', 'jht', 'jp', 'jkk', 'jkm'] as const).map((k) => (
+              <Field key={k} label={k === 'kesehatan' ? 'Kesehatan %' : `${k.toUpperCase()} %`}>
+                <Input type="number" step="0.01" min={0} max={20} value={f.bpjs.company[k]} onChange={(e) => setF({ ...f, bpjs: { ...f.bpjs, company: { ...f.bpjs.company, [k]: Number(e.target.value) || 0 } } })} />
+              </Field>
+            ))}
+          </div>
+          <p className="text-xs text-slate-500">
+            Contoh upah {rp(f.defaultWageKaryawan)}: potongan pekerja {rp(Math.round((f.defaultWageKaryawan * (f.bpjs.employee.kesehatan + f.bpjs.employee.jht + f.bpjs.employee.jp)) / 100))}, iuran perusahaan{' '}
+            {rp(Math.round((f.defaultWageKaryawan * (f.bpjs.company.kesehatan + f.bpjs.company.jht + f.bpjs.company.jp + f.bpjs.company.jkk + f.bpjs.company.jkm)) / 100))}. PPh 21 dihitung 0% untuk
+            bruto sebulan s.d. Rp 5.400.000.
+          </p>
+        </div>
+      </Card>
+
+      <Card title="Penanda tangan Daftar Gaji" subtitle={'Bagian "Mengetahui" pada Daftar Pembayaran Gaji'}>
+        <div className="space-y-3">
+          <Field label="Nama" hint="Kosongkan untuk memakai nama HRD di Profil Perusahaan">
+            <Input value={f.payslipSigner.name} onChange={(e) => setF({ ...f, payslipSigner: { ...f.payslipSigner, name: e.target.value } })} />
+          </Field>
+          <Field label="Jabatan">
+            <Input value={f.payslipSigner.title} onChange={(e) => setF({ ...f, payslipSigner: { ...f.payslipSigner, title: e.target.value } })} />
+          </Field>
         </div>
       </Card>
 

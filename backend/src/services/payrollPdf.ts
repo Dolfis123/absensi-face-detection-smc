@@ -97,7 +97,7 @@ function rekapPage(doc: PDFKit.PDFDocument, rows: PayRow[], m: PayrollMeta) {
     ['Total upah pokok', rupiah(rows.reduce((a, r) => a + r.baseWage, 0))],
     ['Total potongan', rupiah(rows.reduce((a, r) => a + r.totalDeduction, 0))],
     ['Total bonus', rupiah(rows.reduce((a, r) => a + r.totalBonus, 0))],
-    ['Total diterima', rupiah(rows.reduce((a, r) => a + r.takeHome, 0))],
+    ['Total gaji bersih', rupiah(rows.reduce((a, r) => a + (r.netPay ?? r.takeHome), 0))],
   ];
   const bw = (w - 4 * 8) / 5;
   let y = doc.y;
@@ -112,7 +112,7 @@ function rekapPage(doc: PDFKit.PDFDocument, rows: PayRow[], m: PayrollMeta) {
   // Tabel rekap: nama = tautan ke slip
   const cols: { label: string; w: number; align?: 'left' | 'right' | 'center' }[] = [
     { label: 'No', w: 22, align: 'center' },
-    { label: 'Nama petugas (klik untuk slip)', w: 160 },
+    { label: 'Nama petugas (klik untuk slip)', w: 140 },
     { label: 'Hari kerja', w: 44, align: 'center' },
     { label: 'Hadir', w: 36, align: 'center' },
     { label: 'Terlambat', w: 54, align: 'center' },
@@ -122,7 +122,8 @@ function rekapPage(doc: PDFKit.PDFDocument, rows: PayRow[], m: PayrollMeta) {
     { label: 'Pot. mangkir', w: 64, align: 'right' },
     { label: 'Pot. terlambat', w: 66, align: 'right' },
     { label: 'Bonus', w: 58, align: 'right' },
-    { label: 'Diterima', w: w - 664, align: 'right' },
+    { label: 'BPJS pekerja', w: 56, align: 'right' },
+    { label: 'Gaji bersih', w: w - 700, align: 'right' },
   ];
   const head = () => {
     doc.rect(x, y, w, 24).fill('#eef2f7');
@@ -153,14 +154,15 @@ function rekapPage(doc: PDFKit.PDFDocument, rows: PayRow[], m: PayrollMeta) {
       r.deductMangkir ? `-${rupiah(r.deductMangkir)}` : '—',
       r.deductLate ? `-${rupiah(r.deductLate)}` : r.lateSimulated ? `(${rupiah(r.lateSimulated)})` : '—',
       r.totalBonus ? `+${rupiah(r.totalBonus)}` : '—',
-      rupiah(r.takeHome),
+      r.bpjsEmployee?.total ? `-${rupiah(r.bpjsEmployee.total)}` : '—',
+      rupiah(r.netPay ?? r.takeHome),
     ];
     let cx = x;
     vals.forEach((v, ci) => {
       const c = cols[ci];
       const isName = ci === 1;
-      const color = isName ? LINK : ci === 8 || ci === 9 ? (v.startsWith('-') ? BAD : MUTED) : ci === 10 && v !== '—' ? GOOD : INK;
-      doc.font(isName || ci === 11 ? 'Helvetica-Bold' : 'Helvetica').fontSize(8.5).fillColor(color);
+      const color = isName ? LINK : ci === 8 || ci === 9 ? (v.startsWith('-') ? BAD : MUTED) : ci === 10 && v !== '—' ? GOOD : ci === 11 ? MUTED : INK;
+      doc.font(isName || ci === 12 ? 'Helvetica-Bold' : 'Helvetica').fontSize(8.5).fillColor(color);
       doc.text(v + (isName && r.rank ? `  (Terbaik #${r.rank})` : ''), cx + 4, y + 5.5, { width: c.w - 8, align: c.align ?? 'left', lineBreak: false, underline: isName });
       // Area klik nama → slip petugas tersebut
       if (isName) doc.goTo(cx + 2, y + 1, c.w - 4, 17, `slip-${r.user.id}`);
@@ -174,12 +176,18 @@ function rekapPage(doc: PDFKit.PDFDocument, rows: PayRow[], m: PayrollMeta) {
   y += 8;
   const s = m.settings;
   const notes = [
-    `Potongan mangkir (Alfa): 1 × upah per hari untuk setiap hari mangkir, sesuai PKWT Pasal 8 (no work no pay).`,
+    !s.mangkirDeduction || s.mangkirDeduction.enabled
+      ? s.mangkirDeduction?.mode === 'NOMINAL'
+        ? `Potongan mangkir (Alfa): ${rupiah(s.mangkirDeduction.amount)} untuk setiap hari mangkir (nominal tetap), sesuai PKWT Pasal 8 (no work no pay).`
+        : `Potongan mangkir (Alfa): 1 × upah per hari untuk setiap hari mangkir, sesuai PKWT Pasal 8 (no work no pay).`
+      : 'Potongan mangkir TIDAK DIBERLAKUKAN (dimatikan di Pengaturan).',
     s.lateDeduction.enabled
       ? `Potongan terlambat DIBERLAKUKAN: ${lateRuleText(s)}.`
       : `Potongan terlambat TIDAK DIBERLAKUKAN. Angka dalam kurung adalah simulasi bila aturan (${lateRuleText(s)}) diberlakukan; tidak mengurangi upah.`,
     `Bonus: kehadiran sempurna ${s.perfectBonus.enabled ? rupiah(s.perfectBonus.amount) : 'tidak aktif'}; Petugas Terbaik ${s.bestEmployee.enabled ? s.bestEmployee.amounts.slice(0, s.bestEmployee.count).map((a, i) => `peringkat ${i + 1} ${rupiah(a)}`).join(', ') : 'tidak aktif'}.`,
-    'Jumlah diterima belum termasuk potongan BPJS dan PPh yang dihitung HRD sesuai ketentuan.',
+    s.bpjs?.enabled
+      ? `Gaji bersih = upah setelah potongan kehadiran + bonus − BPJS bagian pekerja (Kesehatan ${s.bpjs.employee.kesehatan}%, JHT ${s.bpjs.employee.jht}%, JP ${s.bpjs.employee.jp}% dari upah pokok) − PPh 21 (0% s.d. bruto Rp 5.400.000).`
+      : 'Potongan BPJS tidak dihitung di sistem (dimatikan di Pengaturan).',
   ];
   doc.font('Helvetica').fontSize(8).fillColor(MUTED);
   for (const n of notes) {
@@ -218,6 +226,7 @@ function slipPage(doc: PDFKit.PDFDocument, r: PayRow, m: PayrollMeta, linked: bo
     ['Jabatan', position(r.user.role, m.kop) || '-'],
     ['Upah pokok', `${rupiah(r.baseWage)} per bulan`],
     ['Upah per hari', `${rupiah(r.dailyWage)} (Upah Pokok ÷ ${r.divisor ?? m.settings.divisor}${(m.settings.dailyBasis ?? 'TETAP') === 'JADWAL' ? ' hari kerja terjadwal' : ''})`],
+    ['Potongan/hari', m.settings.mangkirDeduction && !m.settings.mangkirDeduction.enabled ? 'Tidak diberlakukan' : rupiah(r.deductPerDay ?? r.dailyWage)],
   ];
   for (const [k, v] of ident) {
     doc.font('Helvetica').fontSize(9.5).fillColor(MUTED).text(k, x, y, { width: 90 });
@@ -262,7 +271,13 @@ function slipPage(doc: PDFKit.PDFDocument, r: PayRow, m: PayrollMeta, linked: bo
   const s = m.settings;
   const lines: [string, string, string][] = [
     ['Upah pokok', '', rupiah(r.baseWage)],
-    ['Potongan mangkir', `${r.alfa} hari × ${rupiah(r.dailyWage)} (PKWT Pasal 8)`, r.deductMangkir ? `- ${rupiah(r.deductMangkir)}` : '—'],
+    [
+      'Potongan mangkir',
+      s.mangkirDeduction && !s.mangkirDeduction.enabled
+        ? `Tidak diberlakukan (${r.alfa} hari mangkir)`
+        : `${r.alfa} hari × ${rupiah(r.deductPerDay ?? r.dailyWage)}${s.mangkirDeduction?.mode === 'NOMINAL' ? ' (nominal tetap per hari)' : ''} (PKWT Pasal 8)`,
+      r.deductMangkir ? `- ${rupiah(r.deductMangkir)}` : '—',
+    ],
     [
       'Potongan terlambat',
       s.lateDeduction.enabled
@@ -281,10 +296,43 @@ function slipPage(doc: PDFKit.PDFDocument, r: PayRow, m: PayrollMeta, linked: bo
     y = Math.max(doc.y, descBottom, y + 16) + 3;
     doc.moveTo(x, y).lineTo(x + w, y).lineWidth(0.4).strokeColor(RULE).stroke();
   }
-  doc.rect(x, y + 4, w, 26).fill('#eef2f7');
-  doc.font('Helvetica-Bold').fontSize(10.5).fillColor(BRAND).text('JUMLAH DITERIMA (sebelum BPJS & PPh)', x + 8, y + 12, { width: w - 140 });
-  doc.text(rupiah(r.takeHome), x + w - 130, y + 12, { width: 122, align: 'right' });
-  y += 40;
+  if (!r.bpjsEmployee) {
+    // Slip lama (diterbitkan sebelum BPJS dihitung di sistem)
+    doc.rect(x, y + 4, w, 26).fill('#eef2f7');
+    doc.font('Helvetica-Bold').fontSize(10.5).fillColor(BRAND).text('JUMLAH DITERIMA (sebelum BPJS & PPh)', x + 8, y + 12, { width: w - 140 });
+    doc.text(rupiah(r.takeHome), x + w - 130, y + 12, { width: 122, align: 'right' });
+    y += 40;
+  } else {
+    const sub = (label: string, desc: string, value: string, bold = false) => {
+      doc.font(bold ? 'Helvetica-Bold' : 'Helvetica').fontSize(9.5).fillColor(INK).text(label, x, y + 4, { width: 150 });
+      doc.font('Helvetica').fontSize(8.5).fillColor(MUTED).text(desc, x + 152, y + 5, { width: w - 152 - 110 });
+      doc.font('Helvetica-Bold').fontSize(9.5).fillColor(value.startsWith('-') ? BAD : INK).text(value, x + w - 110, y + 4, { width: 110, align: 'right' });
+      y = Math.max(doc.y, y + 16) + 3;
+      doc.moveTo(x, y).lineTo(x + w, y).lineWidth(0.4).strokeColor(RULE).stroke();
+    };
+    const be = r.bpjsEmployee;
+    const bp = s.bpjs?.employee;
+    sub('Upah setelah potongan & bonus', '', rupiah(r.takeHome), true);
+    if (s.bpjs?.enabled) {
+    sub('BPJS Kesehatan', bp ? `${bp.kesehatan}% × upah pokok` : '', be.kesehatan ? `- ${rupiah(be.kesehatan)}` : '—');
+    sub('BPJS JHT', bp ? `${bp.jht}% × upah pokok` : '', be.jht ? `- ${rupiah(be.jht)}` : '—');
+    sub('BPJS JP', bp ? `${bp.jp}% × upah pokok` : '', be.jp ? `- ${rupiah(be.jp)}` : '—');
+    }
+    sub('PPh 21', r.pph21Check ? 'Dihitung HRD (bruto di atas Rp 5.400.000)' : 'Tarif efektif 0% (bruto s.d. Rp 5.400.000)', r.pph21 ? `- ${rupiah(r.pph21)}` : '—');
+    doc.rect(x, y + 4, w, 26).fill('#eef2f7');
+    doc.font('Helvetica-Bold').fontSize(10.5).fillColor(BRAND).text('GAJI BERSIH DITERIMA', x + 8, y + 12, { width: w - 140 });
+    doc.text(rupiah(r.netPay), x + w - 130, y + 12, { width: 122, align: 'right' });
+    y += 34;
+    const rb = (r as PayRow & { bank?: { name: string | null; account: string | null } }).bank;
+    const acc = [rb?.name, rb?.account].filter(Boolean).join(' ');
+    doc.font('Helvetica').fontSize(8).fillColor(MUTED).text(
+      `${acc ? `Ditransfer ke rekening ${acc}. ` : ''}${s.bpjs?.enabled ? `Iuran BPJS yang ditanggung perusahaan untuk Anda: ${rupiah(r.bpjsCompany.total)} (tidak mengurangi gaji).` : ''}`,
+      x,
+      y,
+      { width: w },
+    );
+    y = doc.y + 6;
+  }
 
   // Tanggal-tanggal
   const list = (label: string, dates: string[]) => {
