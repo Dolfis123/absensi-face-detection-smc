@@ -13,6 +13,7 @@ interface Settings {
   defaultWageKaryawan: number;
   defaultWageKoordinator: number;
   lateDeduction: { enabled: boolean; perCount: number; days: number };
+  absenSekaliDeduction: { mode: 'NONE' | 'HALF_DAY' | 'NOMINAL' | 'ACCUMULATE'; amount: number; perCount: number; days: number };
   perfectBonus: { enabled: boolean; amount: number; allowLeave: boolean };
   bestEmployee: { enabled: boolean; count: number; amounts: number[] };
   bpjs: {
@@ -42,6 +43,7 @@ interface PayRow {
   lateUnits: number;
   lateSimulated: number;
   deductLate: number;
+  deductAbsenSekali: number;
   perfect: boolean;
   bonusPerfect: number;
   rank: number | null;
@@ -313,6 +315,11 @@ function Rekap() {
                       </Td>
                       <Td className="text-center">
                         {r.present}/{r.workDays}
+                        {r.absenSekali > 0 && (
+                          <div className={`whitespace-nowrap text-xs ${r.deductAbsenSekali ? 'text-rose-700' : 'text-amber-700'}`}>
+                            absen sekali {r.absenSekali}×{r.deductAbsenSekali ? ` · -${rp(r.deductAbsenSekali)}` : ''}
+                          </div>
+                        )}
                       </Td>
                       <Td className="text-center">
                         <span className={r.lateUnits > 0 ? 'font-semibold text-amber-700' : ''}>{r.lateCount}×</span>
@@ -587,6 +594,52 @@ function Pengaturan() {
             PKWT saat ini hanya mengatur potongan untuk mangkir. Sebelum mengaktifkan potongan terlambat, buat <b>adendum PKWT</b> atau peraturan perusahaan yang ditandatangani
             petugas (PP 36/2021 tentang Pengupahan), lalu sosialisasikan lebih dulu.
           </Alert>
+        </div>
+      </Card>
+
+      <Card title="Potongan absen sekali" subtitle="Absen Masuk tetapi tidak absen Pulang. Bawaan: tanpa potongan uang.">
+        <div className="space-y-3">
+          {(
+            [
+              ['NONE', 'Tanpa potongan uang', 'Cukup teguran & tercatat. Bila sering, ditindak lewat surat peringatan; bonus kehadiran otomatis hilang.'],
+              ['HALF_DAY', 'Potongan setengah hari', `½ × upah per hari setiap kejadian (contoh: ${rp(Math.round(daily / 2))}).`],
+              ['NOMINAL', 'Potongan nominal tetap', 'Nominal yang sama setiap kejadian.'],
+              ['ACCUMULATE', 'Akumulasi', 'Setiap beberapa kali absen sekali dalam sebulan dipotong upah per hari.'],
+            ] as const
+          ).map(([mode, label, hint]) => (
+            <label key={mode} className="flex cursor-pointer items-start gap-2 rounded-lg border border-slate-200 p-2.5 text-sm has-[:checked]:border-brand-500 has-[:checked]:bg-brand-50/50">
+              <input
+                type="radio"
+                name="absenSekali"
+                className="mt-0.5 h-4 w-4"
+                checked={f.absenSekaliDeduction.mode === mode}
+                onChange={() => setF({ ...f, absenSekaliDeduction: { ...f.absenSekaliDeduction, mode } })}
+              />
+              <span>
+                <span className="font-medium">{label}</span>
+                {mode === 'NONE' && <span className="ml-1 text-xs text-emerald-700">(disarankan)</span>}
+                <span className="block text-xs text-slate-500">{hint}</span>
+              </span>
+            </label>
+          ))}
+          {f.absenSekaliDeduction.mode === 'NOMINAL' &&
+            money('Potongan per kejadian (Rp)', f.absenSekaliDeduction.amount, (n) => setF({ ...f, absenSekaliDeduction: { ...f.absenSekaliDeduction, amount: n } }))}
+          {f.absenSekaliDeduction.mode === 'ACCUMULATE' && (
+            <div className="grid grid-cols-2 gap-2">
+              <Field label="Setiap absen sekali (kali)">
+                <Input type="number" min={1} max={31} value={f.absenSekaliDeduction.perCount} onChange={(e) => setF({ ...f, absenSekaliDeduction: { ...f.absenSekaliDeduction, perCount: num(e.target.value) || 1 } })} />
+              </Field>
+              <Field label="Dipotong (× upah per hari)">
+                <Input type="number" min={1} max={5} value={f.absenSekaliDeduction.days} onChange={(e) => setF({ ...f, absenSekaliDeduction: { ...f.absenSekaliDeduction, days: num(e.target.value) || 1 } })} />
+              </Field>
+            </div>
+          )}
+          {f.absenSekaliDeduction.mode !== 'NONE' && (
+            <Alert kind="info">
+              PKWT saat ini hanya mengatur potongan untuk mangkir. Sebelum mengaktifkan potongan ini, tuangkan aturannya di <b>adendum PKWT</b> atau peraturan perusahaan
+              dan sosialisasikan ke petugas.
+            </Alert>
+          )}
         </div>
       </Card>
 

@@ -318,6 +318,12 @@ router.put(
         defaultWageKaryawan: money,
         defaultWageKoordinator: money,
         lateDeduction: z.object({ enabled: z.boolean(), perCount: z.number().int().min(1).max(31), days: z.number().int().min(1).max(5) }),
+        absenSekaliDeduction: z.object({
+          mode: z.enum(['NONE', 'HALF_DAY', 'NOMINAL', 'ACCUMULATE']),
+          amount: money,
+          perCount: z.number().int().min(1).max(31),
+          days: z.number().int().min(1).max(5),
+        }),
         perfectBonus: z.object({ enabled: z.boolean(), amount: money, allowLeave: z.boolean() }),
         bestEmployee: z.object({ enabled: z.boolean(), count: z.number().int().min(0).max(5), amounts: z.array(money).max(5) }),
         bpjs: z.object({

@@ -7,7 +7,7 @@ import ExcelJS from 'exceljs';
 import type { Response } from 'express';
 import PDFDocument from 'pdfkit';
 import type { PayRow } from './payroll';
-import type { PayrollMeta } from './payrollPdf';
+import { absenSekaliRuleText, type PayrollMeta } from './payrollPdf';
 import { fmtLongDate } from './pdfReport';
 import { signDate } from './organization';
 
@@ -70,6 +70,9 @@ const notes = (m: PayrollMeta, rows: PayListRow[]) => {
         (m.settings.lateDeduction.enabled ? ', ditambah potongan terlambat.' : '.')
       : 'Potongan mangkir tidak diberlakukan' + (m.settings.lateDeduction.enabled ? '; potongan absensi hanya dari keterlambatan.' : '.'),
   ];
+  if (m.settings.absenSekaliDeduction && m.settings.absenSekaliDeduction.mode !== 'NONE') {
+    out.push(`Potongan absensi juga mencakup absen sekali (Masuk tanpa Pulang): ${absenSekaliRuleText(m.settings)}.`);
+  }
   // Catatan BPJS & PPh 21 hanya bila BPJS aktif (selama mati tidak perlu ditulis)
   if (m.settings.bpjs?.enabled) {
     out.push('Iuran BPJS dihitung dari upah pokok penuh. Iuran yang ditanggung perusahaan tidak mengurangi gaji bersih.');

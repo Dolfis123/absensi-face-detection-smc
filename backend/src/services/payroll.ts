@@ -29,6 +29,13 @@ export interface BpjsSettings {
   company: { kesehatan: number; jht: number; jp: number; jkk: number; jkm: number };
 }
 
+/**
+ * Potongan "absen sekali" (absen Masuk tetapi tidak absen Pulang):
+ *  NONE = tanpa potongan uang (hanya tercatat & bonus kehadiran hilang) · HALF_DAY = ½ upah per hari per kejadian
+ *  NOMINAL = nominal tetap per kejadian · ACCUMULATE = setiap N kali dalam periode → M × upah per hari
+ */
+export type AbsenSekaliMode = 'NONE' | 'HALF_DAY' | 'NOMINAL' | 'ACCUMULATE';
+
 /** Potongan per hari mangkir: sama dengan upah per hari, atau nominal tetap yang diatur sendiri */
 export type MangkirMode = 'UPAH_HARIAN' | 'NOMINAL';
 
@@ -40,6 +47,7 @@ export interface PayrollSettings {
   defaultWageKaryawan: number;
   defaultWageKoordinator: number;
   lateDeduction: { enabled: boolean; perCount: number; days: number };
+  absenSekaliDeduction: { mode: AbsenSekaliMode; amount: number; perCount: number; days: number };
   perfectBonus: { enabled: boolean; amount: number; allowLeave: boolean };
   bestEmployee: { enabled: boolean; count: number; amounts: number[] };
   bpjs: BpjsSettings;
@@ -57,6 +65,8 @@ export const DEFAULT_PAYROLL: PayrollSettings = {
   defaultWageKaryawan: 2_500_000,
   defaultWageKoordinator: 4_000_000,
   lateDeduction: { enabled: false, perCount: 5, days: 1 },
+  // Bawaan: tanpa potongan uang
+  absenSekaliDeduction: { mode: 'NONE', amount: 25_000, perCount: 3, days: 1 },
   perfectBonus: { enabled: true, amount: 0, allowLeave: false },
   bestEmployee: { enabled: true, count: 3, amounts: [0, 0, 0] },
   // BPJS tersedia tetapi MATI secara bawaan (gaji dibayar penuh tanpa potongan BPJS sampai diaktifkan)
@@ -80,6 +90,7 @@ export async function getPayrollSettings(): Promise<PayrollSettings> {
       ...v,
       mangkirDeduction: { ...DEFAULT_PAYROLL.mangkirDeduction, ...v.mangkirDeduction },
       lateDeduction: { ...DEFAULT_PAYROLL.lateDeduction, ...v.lateDeduction },
+      absenSekaliDeduction: { ...DEFAULT_PAYROLL.absenSekaliDeduction, ...v.absenSekaliDeduction },
       perfectBonus: { ...DEFAULT_PAYROLL.perfectBonus, ...v.perfectBonus },
       bestEmployee: { ...DEFAULT_PAYROLL.bestEmployee, ...v.bestEmployee },
       bpjs: {
@@ -146,6 +157,8 @@ export interface PayRow {
   lateUnits: number;
   lateSimulated: number;
   deductLate: number;
+  /** Potongan absen sekali (0 bila mode NONE) */
+  deductAbsenSekali: number;
   perfect: boolean;
   bonusPerfect: number;
   rank: number | null;
@@ -201,6 +214,16 @@ export function computePayroll(inputs: PayInput[], s: PayrollSettings, shiftStar
     const deductPerDay = !md.enabled ? 0 : md.mode === 'NOMINAL' ? md.amount : dailyWage;
     const deductMangkir = !md.enabled ? 0 : md.mode === 'NOMINAL' ? md.amount * alfaDates.length : perDays(alfaDates.length);
     const deductLate = s.lateDeduction.enabled ? lateSimulated : 0;
+    const ad = s.absenSekaliDeduction ?? DEFAULT_PAYROLL.absenSekaliDeduction;
+    const nAbs = absenSekaliDates.length;
+    const deductAbsenSekali =
+      ad.mode === 'HALF_DAY'
+        ? perDays(nAbs * 0.5)
+        : ad.mode === 'NOMINAL'
+          ? ad.amount * nAbs
+          : ad.mode === 'ACCUMULATE' && ad.perCount > 0
+            ? perDays(Math.floor(nAbs / ad.perCount) * ad.days)
+            : 0;
     const leaveDays = summary.izin + summary.sakit + summary.cuti;
     const perfect = summary.hariKerja > 0 && alfaDates.length === 0 && lateDates.length === 0 && absenSekaliDates.length === 0 && (s.perfectBonus.allowLeave || leaveDays === 0);
     return {
@@ -226,6 +249,7 @@ export function computePayroll(inputs: PayInput[], s: PayrollSettings, shiftStar
       lateUnits,
       lateSimulated,
       deductLate,
+      deductAbsenSekali,
       perfect,
       bonusPerfect: s.perfectBonus.enabled && perfect ? s.perfectBonus.amount : 0,
       rank: null,
@@ -267,7 +291,7 @@ export function computePayroll(inputs: PayInput[], s: PayrollSettings, shiftStar
   }
 
   for (const r of rows) {
-    r.totalDeduction = Math.min(r.baseWage, r.deductMangkir + r.deductLate);
+    r.totalDeduction = Math.min(r.baseWage, r.deductMangkir + r.deductLate + (r.deductAbsenSekali ?? 0));
     r.totalBonus = r.bonusPerfect + r.bonusRank;
     r.takeHome = r.baseWage - r.totalDeduction + r.totalBonus;
     r.heavyDeduction = r.totalDeduction > r.baseWage / 2;

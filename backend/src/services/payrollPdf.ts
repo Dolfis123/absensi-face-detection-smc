@@ -51,6 +51,15 @@ function kop(doc: PDFKit.PDFDocument, m: PayrollMeta, x: number, w: number, y: n
   doc.y = ly + 12;
 }
 
+/** Keterangan aturan potongan absen sekali */
+export function absenSekaliRuleText(s: PayrollSettings) {
+  const a = s.absenSekaliDeduction;
+  if (!a || a.mode === 'NONE') return 'tanpa potongan uang (tercatat & bonus kehadiran hilang)';
+  if (a.mode === 'HALF_DAY') return '½ × upah per hari setiap kejadian';
+  if (a.mode === 'NOMINAL') return `${rupiah(a.amount)} setiap kejadian`;
+  return `setiap ${a.perCount} kali absen sekali = ${a.days} × upah per hari`;
+}
+
 const lateRuleText = (s: PayrollSettings) =>
   `setiap ${s.lateDeduction.perCount} kali terlambat dalam sebulan = ${s.lateDeduction.days} × upah per hari`;
 
@@ -125,7 +134,7 @@ function rekapPage(doc: PDFKit.PDFDocument, rows: PayRow[], m: PayrollMeta) {
     { label: 'Izin/Sakit/Cuti', w: 58, align: 'center' },
     { label: 'Upah pokok', w: 70, align: 'right' },
     { label: 'Pot. mangkir', w: 64, align: 'right' },
-    { label: 'Pot. terlambat', w: 66, align: 'right' },
+    { label: 'Pot. terlambat / absen sekali', w: 66, align: 'right' },
     { label: 'Bonus', w: 58, align: 'right' },
     { label: 'BPJS pekerja', w: 56, align: 'right' },
     { label: 'Gaji bersih', w: w - 700, align: 'right' },
@@ -157,7 +166,7 @@ function rekapPage(doc: PDFKit.PDFDocument, rows: PayRow[], m: PayrollMeta) {
       `${r.leave.izin}/${r.leave.sakit}/${r.leave.cuti}`,
       rupiah(r.baseWage),
       r.deductMangkir ? `-${rupiah(r.deductMangkir)}` : '—',
-      r.deductLate ? `-${rupiah(r.deductLate)}` : r.lateSimulated ? `(${rupiah(r.lateSimulated)})` : '—',
+      r.deductLate + (r.deductAbsenSekali ?? 0) ? `-${rupiah(r.deductLate + (r.deductAbsenSekali ?? 0))}` : r.lateSimulated ? `(${rupiah(r.lateSimulated)})` : '—',
       r.totalBonus ? `+${rupiah(r.totalBonus)}` : '—',
       r.bpjsEmployee?.total ? `-${rupiah(r.bpjsEmployee.total)}` : '—',
       rupiah(r.netPay ?? r.takeHome),
@@ -190,6 +199,7 @@ function rekapPage(doc: PDFKit.PDFDocument, rows: PayRow[], m: PayrollMeta) {
     s.lateDeduction.enabled
       ? `Potongan terlambat DIBERLAKUKAN: ${lateRuleText(s)}.`
       : `Potongan terlambat TIDAK DIBERLAKUKAN. Angka dalam kurung adalah simulasi bila aturan (${lateRuleText(s)}) diberlakukan; tidak mengurangi upah.`,
+    `Absen sekali (Masuk tanpa Pulang): ${absenSekaliRuleText(s)}.`,
     `Bonus: kehadiran sempurna ${s.perfectBonus.enabled ? rupiah(s.perfectBonus.amount) : 'tidak aktif'}; Petugas Terbaik ${s.bestEmployee.enabled ? s.bestEmployee.amounts.slice(0, s.bestEmployee.count).map((a, i) => `peringkat ${i + 1} ${rupiah(a)}`).join(', ') : 'tidak aktif'}.`,
     ...(s.bpjs?.enabled
       ? [`Gaji bersih = upah setelah potongan kehadiran + bonus − BPJS bagian pekerja (Kesehatan ${s.bpjs.employee.kesehatan}%, JHT ${s.bpjs.employee.jht}%, JP ${s.bpjs.employee.jp}% dari upah pokok) − PPh 21 (0% s.d. bruto Rp 5.400.000).`]
@@ -290,6 +300,11 @@ function slipPage(doc: PDFKit.PDFDocument, r: PayRow, m: PayrollMeta, linked: bo
         ? `${r.lateCount} kali terlambat = ${r.lateUnits} × ${rupiah(r.dailyWage)} (${lateRuleText(s)})`
         : `Tidak diberlakukan${r.lateSimulated ? ` · simulasi ${rupiah(r.lateSimulated)} (${r.lateCount} kali terlambat)` : ''}`,
       r.deductLate ? `- ${rupiah(r.deductLate)}` : '—',
+    ],
+    [
+      'Potongan absen sekali',
+      `${r.absenSekali} kali · ${absenSekaliRuleText(s)}`,
+      r.deductAbsenSekali ? `- ${rupiah(r.deductAbsenSekali)}` : '—',
     ],
     ['Bonus kehadiran sempurna', r.perfect ? 'Tanpa alfa, terlambat, dan absen sekali' : 'Tidak memenuhi syarat', r.bonusPerfect ? `+ ${rupiah(r.bonusPerfect)}` : '—'],
     ['Bonus Petugas Terbaik', r.rank ? `Peringkat ${r.rank} ${m.monthLabel}` : '—', r.bonusRank ? `+ ${rupiah(r.bonusRank)}` : '—'],
