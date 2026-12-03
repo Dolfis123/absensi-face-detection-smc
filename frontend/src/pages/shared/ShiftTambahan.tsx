@@ -31,25 +31,42 @@ interface Entry {
   createdBy: string;
   createdById: number;
 }
+interface Move {
+  id: number;
+  date: string;
+  fullName: string;
+  from: string;
+  to: string;
+  note: string | null;
+  createdBy: string;
+  createdById: number;
+  undone: boolean;
+}
+type Kind = 'DOBEL' | 'OFF' | 'PINDAH';
 
 /**
  * Shift tambahan, dibayar tambahan 1 × upah per hari di rekap upah:
  *  - Dobel: sudah bertugas di shiftnya lalu lanjut di shift lain (mis. menggantikan rekan yang Alfa).
  *  - Dipanggil saat Off: sedang jadwal Off tetapi dipanggil masuk di suatu shift.
+ * Plus "Pindah shift hari ini": petugas yang belum absen dipindah ke shift lain (roster hari ini diubah,
+ * petugas absen wajah di shift barunya, dibayar normal — bukan tambahan).
  */
 export default function ShiftTambahan() {
   const { toast, confirm } = useFeedback();
   const { user } = useAuth();
   const today = todayWIT();
   const [date, setDate] = useState(today);
-  const [kind, setKind] = useState<'DOBEL' | 'OFF'>('DOBEL');
+  const [kind, setKind] = useState<Kind>('DOBEL');
   const [userId, setUserId] = useState('');
   const [shiftId, setShiftId] = useState('');
   const [replacesUserId, setReplacesUserId] = useState('');
   const [note, setNote] = useState('');
   const [saving, setSaving] = useState(false);
-  const opts = useLoad(() => api.get<Options>(`/extra-shifts/options?date=${date}`), [date]);
+  // Pindah shift hanya untuk hari ini
+  const day = kind === 'PINDAH' ? today : date;
+  const opts = useLoad(() => api.get<Options>(`/extra-shifts/options?date=${day}`), [day]);
   const list = useLoad(() => api.get<Entry[]>(`/extra-shifts?from=${addDays(today, -45)}&to=${today}`));
+  const moves = useLoad(() => api.get<Move[]>(`/extra-shifts/moves?from=${addDays(today, -30)}&to=${today}`));
 
   // Pilih otomatis shift tambahan = shift rekan yang digantikan
   useEffect(() => {
@@ -61,9 +78,14 @@ export default function ShiftTambahan() {
     setReplacesUserId('');
     setShiftId('');
   }, [date]);
-  useEffect(() => setUserId(''), [kind]);
+  useEffect(() => {
+    setUserId('');
+    setShiftId('');
+    setReplacesUserId('');
+  }, [kind]);
 
-  const people = kind === 'DOBEL' ? opts.data?.workers : opts.data?.offs;
+  // Pindah: petugas yang terjadwal di suatu shift hari ini tetapi belum absen masuk
+  const people = kind === 'DOBEL' ? opts.data?.workers : kind === 'OFF' ? opts.data?.offs : opts.data?.absent;
   const worker = people?.find((w) => String(w.userId) === userId);
   // Shift tambahan tidak boleh sama dengan shift petugas itu sendiri hari itu
   useEffect(() => {
@@ -71,9 +93,19 @@ export default function ShiftTambahan() {
   }, [worker, shiftId]);
 
   async function save() {
-    if (!userId || !shiftId) return toast('Pilih petugas dan shift tambahannya', 'error');
+    if (!userId || !shiftId) return toast('Pilih petugas dan shiftnya', 'error');
     setSaving(true);
     try {
+      if (kind === 'PINDAH') {
+        const r = await api.post<{ from: string; to: string }>('/extra-shifts/move', { userId: Number(userId), shiftId: Number(shiftId), note: note || undefined });
+        toast(`${worker?.fullName ?? ''} dipindah ${r.from} → ${r.to} hari ini. Ia bisa langsung absen di ${r.to}.`);
+        setUserId('');
+        setShiftId('');
+        setNote('');
+        moves.reload();
+        opts.reload();
+        return;
+      }
       await api.post('/extra-shifts', {
         userId: Number(userId),
         date,
@@ -94,6 +126,18 @@ export default function ShiftTambahan() {
     }
   }
 
+  async function undo(m: Move) {
+    if (!(await confirm({ title: 'Batalkan pindah shift?', message: `${m.fullName} dikembalikan ke ${m.from} hari ini.`, confirmLabel: 'Batalkan pindah' }))) return;
+    try {
+      await api.post(`/extra-shifts/move/${m.id}/undo`);
+      toast('Pindah shift dibatalkan');
+      moves.reload();
+      opts.reload();
+    } catch (err) {
+      toast(errMsg(err), 'error');
+    }
+  }
+
   async function remove(e: Entry) {
     if (!(await confirm({ title: 'Hapus shift tambahan?', message: `${e.fullName} · ${e.shiftName} · ${fmtDate(e.date, false)}. Upah tambahannya ikut hilang dari rekap.`, confirmLabel: 'Hapus', danger: true }))) return;
     try {
@@ -107,24 +151,25 @@ export default function ShiftTambahan() {
 
   return (
     <>
-      <PageHeader title="Shift Tambahan" subtitle="Dobel (lanjut setelah shiftnya) atau dipanggil masuk saat jadwal Off — dibayar tambahan 1 × upah per hari" />
+      <PageHeader
+        title="Shift Tambahan & Pindah Shift"
+        subtitle="Dobel / dipanggil saat Off dibayar tambahan 1 × upah per hari. Pindah shift hari ini: petugas absen di shift barunya, dibayar normal."
+      />
 
       <div className="grid gap-4 lg:grid-cols-[380px_1fr]">
-        <Card title="Catat shift tambahan">
+        <Card title={kind === 'PINDAH' ? 'Pindah shift hari ini' : 'Catat shift tambahan'}>
           {opts.loading && !opts.data ? (
             <Loading />
           ) : !opts.data ? (
             <Alert>{opts.error}</Alert>
           ) : (
             <div className="space-y-3">
-              <Field label="Tanggal">
-                <Input type="date" value={date} max={today} min={addDays(today, -45)} onChange={(e) => e.target.value && setDate(e.target.value)} />
-              </Field>
-              <div className="grid grid-cols-2 gap-2">
+              <div className="grid grid-cols-3 gap-2">
                 {(
                   [
                     ['DOBEL', 'Dobel', 'Sudah jaga shiftnya, lanjut shift lain'],
                     ['OFF', 'Dipanggil saat Off', 'Jadwalnya Off, dipanggil masuk'],
+                    ['PINDAH', 'Pindah shift', 'Hari ini, belum absen, pindah ke shift lain'],
                   ] as const
                 ).map(([k, label, hint]) => (
                   <button
@@ -138,6 +183,16 @@ export default function ShiftTambahan() {
                   </button>
                 ))}
               </div>
+              {kind === 'PINDAH' ? (
+                <Field label="Tanggal">
+                  <Input value={`Hari ini · ${fmtDate(today, false)}`} disabled />
+                </Field>
+              ) : (
+                <Field label="Tanggal">
+                  <Input type="date" value={date} max={today} min={addDays(today, -45)} onChange={(e) => e.target.value && setDate(e.target.value)} />
+                </Field>
+              )}
+              {kind !== 'PINDAH' && (
               <Field label="Menggantikan (rekan yang tidak masuk)" hint="Boleh dikosongkan bila bukan menggantikan orang tertentu">
                 <Select value={replacesUserId} onChange={(e) => setReplacesUserId(e.target.value)}>
                   <option value="">— Tidak menggantikan siapa pun —</option>
@@ -148,9 +203,16 @@ export default function ShiftTambahan() {
                   ))}
                 </Select>
               </Field>
+              )}
               <Field
-                label={kind === 'DOBEL' ? 'Petugas yang lanjut bertugas' : 'Petugas yang dipanggil masuk'}
-                hint={kind === 'DOBEL' ? 'Hanya petugas yang sudah absen masuk di shiftnya hari itu' : 'Petugas yang jadwalnya Off (atau tidak terjadwal) hari itu'}
+                label={kind === 'DOBEL' ? 'Petugas yang lanjut bertugas' : kind === 'OFF' ? 'Petugas yang dipanggil masuk' : 'Petugas yang dipindah'}
+                hint={
+                  kind === 'DOBEL'
+                    ? 'Hanya petugas yang sudah absen masuk di shiftnya hari itu'
+                    : kind === 'OFF'
+                      ? 'Petugas yang jadwalnya Off (atau tidak terjadwal) hari itu'
+                      : 'Petugas yang terjadwal hari ini tetapi belum absen masuk'
+                }
               >
                 <Select value={userId} onChange={(e) => setUserId(e.target.value)}>
                   <option value="">— Pilih petugas —</option>
@@ -158,12 +220,12 @@ export default function ShiftTambahan() {
                     .filter((w) => String(w.userId) !== replacesUserId)
                     .map((w) => (
                       <option key={w.userId} value={w.userId}>
-                        {w.fullName} · {kind === 'DOBEL' ? `sudah bertugas ${w.shiftName}` : w.shiftName}
+                        {w.fullName} · {kind === 'DOBEL' ? `sudah bertugas ${w.shiftName}` : kind === 'PINDAH' ? `terjadwal ${w.shiftName}` : w.shiftName}
                       </option>
                     ))}
                 </Select>
               </Field>
-              <Field label="Shift tambahan">
+              <Field label={kind === 'PINDAH' ? 'Pindah ke shift' : 'Shift tambahan'}>
                 <Select value={shiftId} onChange={(e) => setShiftId(e.target.value)}>
                   <option value="">— Pilih shift —</option>
                   {opts.data.shifts
@@ -176,11 +238,21 @@ export default function ShiftTambahan() {
                 </Select>
               </Field>
               <Field label="Catatan (opsional)">
-                <Input value={note} maxLength={300} placeholder="Mis. Fredrik Alfa, Daud lanjut jaga KM" onChange={(e) => setNote(e.target.value)} />
+                <Input
+                  value={note}
+                  maxLength={300}
+                  placeholder={kind === 'PINDAH' ? 'Mis. Shift 2 kekurangan orang' : 'Mis. Fredrik Alfa, Daud lanjut jaga KM'}
+                  onChange={(e) => setNote(e.target.value)}
+                />
               </Field>
               {worker && shiftId && (
                 <Alert kind="info">
-                  {kind === 'DOBEL' ? (
+                  {kind === 'PINDAH' ? (
+                    <>
+                      Roster {worker.fullName} hari ini diubah dari {worker.shiftName} ke shift yang dipilih. Ia <b>absen wajah di shift barunya</b> dan dibayar{' '}
+                      <b>normal 1 × upah per hari</b> (bukan tambahan).
+                    </>
+                  ) : kind === 'DOBEL' ? (
                     <>
                       {worker.fullName} dibayar <b>2 × upah per hari</b> untuk {fmtDate(date, false)}: {worker.shiftName} + shift tambahan.
                     </>
@@ -192,10 +264,21 @@ export default function ShiftTambahan() {
                 </Alert>
               )}
               <Button className="w-full" icon="plus" loading={saving} disabled={!userId || !shiftId} onClick={save}>
-                Simpan Shift Tambahan
+                {kind === 'PINDAH' ? 'Pindahkan Shift Hari Ini' : 'Simpan Shift Tambahan'}
               </Button>
               {(people ?? []).length === 0 && (
-                <p className="text-xs text-amber-700">{kind === 'DOBEL' ? 'Belum ada petugas yang absen masuk pada tanggal ini.' : 'Tidak ada petugas yang Off pada tanggal ini.'}</p>
+                <p className="text-xs text-amber-700">
+                  {kind === 'DOBEL'
+                    ? 'Belum ada petugas yang absen masuk pada tanggal ini.'
+                    : kind === 'OFF'
+                      ? 'Tidak ada petugas yang Off pada tanggal ini.'
+                      : 'Semua petugas yang terjadwal hari ini sudah absen masuk.'}
+                </p>
+              )}
+              {kind === 'PINDAH' && (
+                <p className="text-xs text-slate-500">
+                  Lakukan sebelum batas absen masuk shift tujuan lewat. Petugas yang sedang Off: pakai "Dipanggil saat Off". Yang sudah absen masuk lalu lanjut: pakai "Dobel".
+                </p>
               )}
               {kind === 'OFF' && (
                 <p className="text-xs text-slate-500">Petugas yang dipanggil saat Off tidak absen lewat wajah (jadwalnya Off). Pastikan ia benar-benar bertugas sebelum dicatat.</p>
@@ -241,6 +324,48 @@ export default function ShiftTambahan() {
                       {(user?.role === 'SUPER_ADMIN' || user?.id === e.createdById) && (
                         <Button variant="ghost" className="!px-2 !py-1 text-xs text-rose-700" onClick={() => remove(e)}>
                           Hapus
+                        </Button>
+                      )}
+                    </Td>
+                  </tr>
+                ))}
+              </tbody>
+            </Table>
+          )}
+        </Card>
+
+        <Card title="Riwayat pindah shift (30 hari)" subtitle="Bisa dibatalkan pada hari yang sama selama petugas belum absen" className="lg:col-start-2">
+          {moves.loading && !moves.data ? (
+            <Loading />
+          ) : !moves.data ? (
+            <Alert>{moves.error}</Alert>
+          ) : moves.data.length === 0 ? (
+            <Empty title="Belum ada pindah shift" />
+          ) : (
+            <Table>
+              <thead>
+                <tr>
+                  <Th>Tanggal</Th>
+                  <Th>Petugas</Th>
+                  <Th>Dari → ke</Th>
+                  <Th />
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100 bg-white">
+                {moves.data.map((m) => (
+                  <tr key={m.id} className={m.undone ? 'opacity-50' : ''}>
+                    <Td className="whitespace-nowrap">{fmtDate(m.date, false)}</Td>
+                    <Td>
+                      <PersonCell name={m.fullName} sub={m.note ?? `dipindah ${m.createdBy}`} />
+                    </Td>
+                    <Td className="whitespace-nowrap">
+                      {m.from} → {m.to}
+                      {m.undone && <span className="ml-1 text-xs text-slate-500">(dibatalkan)</span>}
+                    </Td>
+                    <Td>
+                      {!m.undone && m.date === today && (user?.role === 'SUPER_ADMIN' || user?.id === m.createdById) && (
+                        <Button variant="ghost" className="!px-2 !py-1 text-xs" onClick={() => undo(m)}>
+                          Batalkan
                         </Button>
                       )}
                     </Td>

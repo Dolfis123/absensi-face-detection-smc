@@ -64,7 +64,7 @@ export const NAV_GROUPS: Record<Role, NavGroup[]> = {
       items: [
         { to: '/app/review-izin', label: 'Pengajuan Izin', icon: 'inbox' },
         { to: '/app/review-kendala', label: 'Laporan Kendala', icon: 'shield' },
-        { to: '/app/shift-tambahan', label: 'Shift Tambahan', icon: 'plus' },
+        { to: '/app/shift-tambahan', label: 'Tambah / Pindah Shift', icon: 'plus' },
         // { to: '/app/disiplin', label: 'Peringatan Disiplin', icon: 'userX' },
       ],
     },
@@ -90,7 +90,7 @@ export const NAV_GROUPS: Record<Role, NavGroup[]> = {
       items: [
         { to: '/app/review-izin', label: 'Pengajuan Izin', icon: 'send' },
         { to: '/app/review-kendala', label: 'Laporan Kendala', icon: 'alert' },
-        { to: '/app/shift-tambahan', label: 'Shift Tambahan', icon: 'plus' },
+        { to: '/app/shift-tambahan', label: 'Tambah / Pindah Shift', icon: 'plus' },
         { to: '/app/disiplin', label: 'Peringatan Disiplin', icon: 'userX' },
         { to: '/app/koreksi', label: 'Koreksi & Audit', icon: 'shield' },
       ],

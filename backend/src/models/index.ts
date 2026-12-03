@@ -907,6 +907,36 @@ ExtraShift.init(
   { sequelize, tableName: 'extra_shifts', updatedAt: false, indexes: [{ unique: true, fields: ['user_id', 'date', 'shift_id'] }, { fields: ['date'] }] },
 );
 
+/**
+ * Pindah shift hari ini oleh Koordinator / Super Admin (mis. petugas Shift 1 dipindah mengisi Shift 2 yang kosong).
+ * Roster hari itu langsung diubah supaya petugas bisa absen wajah di shift barunya; catatan ini untuk riwayat/pembatalan.
+ */
+export class ShiftMove extends Model<InferAttributes<ShiftMove>, InferCreationAttributes<ShiftMove>> {
+  declare id: CreationOptional<number>;
+  declare userId: number;
+  declare date: string;
+  declare fromShiftId: number;
+  declare toShiftId: number;
+  declare note: string | null;
+  declare createdById: number;
+  declare undoneAt: Date | null;
+  declare createdAt: CreationOptional<Date>;
+}
+ShiftMove.init(
+  {
+    id: { type: DataTypes.INTEGER.UNSIGNED, autoIncrement: true, primaryKey: true },
+    userId: { type: DataTypes.INTEGER.UNSIGNED, allowNull: false, references: { model: 'users', key: 'id' } },
+    date: { type: DataTypes.DATEONLY, allowNull: false },
+    fromShiftId: { type: DataTypes.INTEGER.UNSIGNED, allowNull: false, references: { model: 'shifts', key: 'id' } },
+    toShiftId: { type: DataTypes.INTEGER.UNSIGNED, allowNull: false, references: { model: 'shifts', key: 'id' } },
+    note: { type: DataTypes.STRING(300), allowNull: true },
+    createdById: { type: DataTypes.INTEGER.UNSIGNED, allowNull: false, references: { model: 'users', key: 'id' } },
+    undoneAt: { type: DataTypes.DATE, allowNull: true },
+    createdAt: DataTypes.DATE,
+  },
+  { sequelize, tableName: 'shift_moves', updatedAt: false, indexes: [{ fields: ['date'] }] },
+);
+
 /** Rekening bank untuk transfer gaji (tabel sendiri; tidak menyentuh tabel users / data wajah). */
 export class EmployeeBank extends Model<InferAttributes<EmployeeBank>, InferCreationAttributes<EmployeeBank>> {
   declare userId: number;
