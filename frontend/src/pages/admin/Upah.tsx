@@ -289,7 +289,7 @@ function Rekap() {
                 </thead>
                 <tbody className="divide-y divide-slate-100 bg-white">
                   {rows.map((r) => (
-                    <tr key={r.user.id} className={r.heavyDeduction ? 'bg-rose-50/60' : ''}>
+                    <tr key={r.user.id}>
                       <Td>
                         <PersonCell
                           name={r.user.fullName}
@@ -356,7 +356,6 @@ function Rekap() {
                         <div className={`text-xs font-normal ${r.bank?.account ? 'text-slate-500' : 'text-amber-700'}`}>
                           {r.bank?.account ? `${r.bank.name ? `${r.bank.name} ` : ''}${r.bank.account}` : 'Rekening belum diisi'}
                         </div>
-                        {r.heavyDeduction && <div className="text-xs font-normal text-rose-700">Dibayar &lt; 50% — cek HRD</div>}
                         {r.pph21Check && <div className="text-xs font-normal text-amber-700">PPh 21 dihitung HRD</div>}
                       </Td>
                       {data.publication && !data.publication.withdrawnAt && (

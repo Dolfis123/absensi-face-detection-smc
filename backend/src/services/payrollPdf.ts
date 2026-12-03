@@ -378,10 +378,6 @@ function slipPage(doc: PDFKit.PDFDocument, r: PayRow, m: PayrollMeta, linked: bo
   list('Tanggal alfa', r.alfaDates);
   list('Tanggal terlambat', r.lateDates);
   list('Tanggal absen sekali', r.absenSekaliDates);
-  if (r.heavyDeduction) {
-    doc.font('Helvetica-Bold').fontSize(8.5).fillColor(BAD).text('Perhatian: potongan melebihi separuh upah pokok, mohon diperiksa HRD sebelum dibayarkan.', x, y + 2, { width: w });
-    y = doc.y + 3;
-  }
 
   // Tanda tangan
   const sy = Math.max(y + 18, doc.page.height - 190);
