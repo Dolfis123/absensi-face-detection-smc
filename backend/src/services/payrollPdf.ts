@@ -192,7 +192,7 @@ function rekapPage(doc: PDFKit.PDFDocument, rows: PayRow[], m: PayrollMeta) {
   const s = m.settings;
   const notes = [
     `Upah dibayar = upah bulanan - hari tidak masuk × upah per hari (upah bulanan ÷ ${s.dailyDivisor ?? 26}). Tanda * = masuk semua hari kerja, dibayar upah bulanan penuh berapa pun jumlah hari kerjanya.`,
-    'Hari tidak masuk = Alfa + izin + sakit + cuti; hanya hari masuk yang dibayar (PKWT Pasal 8). Petugas yang baru masuk / keluar di tengah periode dibayar hari masuk × upah per hari.',
+    'Hari tidak masuk = Alfa + izin + sakit + cuti; hanya hari masuk yang dibayar (PKWT Pasal 8). Periode kurang dari sebulan, atau petugas baru masuk / keluar di tengah periode: hari masuk × upah per hari.',
     s.lateDeduction.enabled
       ? `Potongan terlambat DIBERLAKUKAN: ${lateRuleText(s)}.`
       : `Potongan terlambat TIDAK DIBERLAKUKAN. Angka dalam kurung adalah simulasi bila aturan (${lateRuleText(s)}) diberlakukan; tidak mengurangi upah.`,
@@ -290,7 +290,7 @@ function slipPage(doc: PDFKit.PDFDocument, r: PayRow, m: PayrollMeta, linked: bo
           ? `Masuk semua hari kerja (${r.scheduledDays} hari) → upah bulanan penuh`
           : r.fullPeriod
             ? `${rupiah(r.baseWage)} - ${r.absentDays} hari tidak masuk × ${rupiah(r.dailyWage)}`
-            : `${r.paidDays} hari masuk × ${rupiah(r.dailyWage)} (bertugas sebagian periode)`,
+            : `${r.paidDays} hari masuk × ${rupiah(r.dailyWage)}`,
       rupiah(earnedOf(r)),
     ],
     [

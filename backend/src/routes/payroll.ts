@@ -59,7 +59,12 @@ async function periodData(p: Period) {
     raw: true,
   }) as unknown as { userId: number; first: string; last: string }[];
   const endCheck = until < to ? until : to;
-  const fullPeriodOf = new Map(span.map((x) => [x.userId, String(x.first).slice(0, 10) <= addDays(from, 6) && String(x.last).slice(0, 10) >= addDays(endCheck, -6)]));
+  // Upah sebulan penuh (dikurangi hari tidak masuk) hanya untuk periode satu bulan penuh: per bulan, atau rentang
+  // tanggal minimal 28 hari (mis. 23 Okt – 22 Nov). Rentang lebih pendek: hari masuk × upah per hari.
+  const monthLong = !p.isRange || periodDays >= 28;
+  const fullPeriodOf = new Map(
+    span.map((x) => [x.userId, monthLong && String(x.first).slice(0, 10) <= addDays(from, 6) && String(x.last).slice(0, 10) >= addDays(endCheck, -6)]),
+  );
   const inputs = recap
     .filter((r) => active.has(r.user.id) || r.summary.hariKerja > 0)
     .map((r) => ({ user: { id: r.user.id, fullName: r.user.fullName, nik: r.user.nik, role: r.user.role }, baseWage: wageOf.get(r.user.id) ?? defaultWage(r.user.role, s), summary: r.summary, days: r.days, scheduledDays: scheduled.get(r.user.id) ?? 0, fullPeriod: fullPeriodOf.get(r.user.id) ?? false }));

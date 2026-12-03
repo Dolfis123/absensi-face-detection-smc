@@ -186,7 +186,9 @@ function Rekap() {
             Daftar Gaji (Excel)
           </Button>
           <p className="text-xs text-slate-500 sm:ml-auto sm:max-w-xs">
-            Masuk semua hari kerja = upah sebulan penuh (berapa pun jumlah hari kerjanya). Setiap hari tidak masuk (Alfa, izin, sakit, cuti) dipotong 1 × upah per hari.
+            {mode === 'RENTANG'
+              ? 'Rentang minimal 28 hari (satu bulan gaji, mis. 23–22): masuk semua = upah sebulan penuh, tiap hari tidak masuk dipotong upah per hari. Rentang lebih pendek: hari masuk × upah per hari.'
+              : 'Masuk semua hari kerja = upah sebulan penuh (berapa pun jumlah hari kerjanya). Setiap hari tidak masuk (Alfa, izin, sakit, cuti) dipotong 1 × upah per hari.'}
           </p>
         </div>
       </Card>
