@@ -39,6 +39,7 @@ function values(r: PayListRow) {
   const totalPot = absensi + be.total + pph;
   return {
     base: earnedOf(r),
+    extra: r.extraShiftPay ?? 0,
     bonus: r.totalBonus,
     gross: r.gross ?? earnedOf(r) + r.totalBonus,
     absensi,
@@ -52,7 +53,7 @@ function values(r: PayListRow) {
   };
 }
 type Vals = ReturnType<typeof values>;
-const KEYS: (keyof Vals)[] = ['base', 'bonus', 'gross', 'absensi', 'kes', 'jht', 'jp', 'pph', 'totalPot', 'net', 'company'];
+const KEYS: (keyof Vals)[] = ['base', 'extra', 'bonus', 'gross', 'absensi', 'kes', 'jht', 'jp', 'pph', 'totalPot', 'net', 'company'];
 
 function columns(m: PayrollMeta) {
   const e = m.settings.bpjs?.employee ?? { kesehatan: 1, jht: 2, jp: 1 };
@@ -66,6 +67,7 @@ function columns(m: PayrollMeta) {
 const notes = (m: PayrollMeta, rows: PayListRow[]) => {
   const out = [
     `Upah dibayar = upah bulanan - hari tidak masuk × upah per hari (upah bulanan ÷ ${m.settings.dailyDivisor ?? 26}). Masuk semua hari kerja = upah bulanan penuh, berapa pun jumlah hari kerjanya.`,
+    `Shift tambahan (dobel / dipanggil masuk saat Off, dicatat Koordinator) = jumlah shift tambahan × ${m.settings.extraShift?.multiplier ?? 1} × upah per hari.`,
     'Hari tidak masuk = Alfa + izin + sakit + cuti (tidak dibayar, PKWT Pasal 8). Periode kurang dari sebulan, atau petugas baru masuk / keluar di tengah periode: hari masuk × upah per hari.',
   ];
   if (m.settings.lateDeduction.enabled) out.push('Potongan lain mencakup potongan terlambat.');
@@ -94,22 +96,23 @@ export function sendPayListPdf(res: Response, rows: PayListRow[], m: PayrollMeta
   const lbl = columns(m);
   const cols: { key: string; label: string; w: number; align?: 'left' | 'right' | 'center'; group?: 'P' | 'Q' }[] = [
     { key: 'no', label: 'No', w: 20, align: 'center' },
-    { key: 'name', label: 'Nama Pegawai', w: 108 },
-    { key: 'pos', label: 'Jabatan', w: 64 },
-    { key: 'base', label: 'Upah Dibayar', w: 60, align: 'right', group: 'P' },
-    { key: 'bonus', label: 'Insentif / Bonus', w: 46, align: 'right', group: 'P' },
+    { key: 'name', label: 'Nama Pegawai', w: 98 },
+    { key: 'pos', label: 'Jabatan', w: 58 },
+    { key: 'base', label: 'Upah Dibayar', w: 58, align: 'right', group: 'P' },
+    { key: 'extra', label: 'Shift Tambahan', w: 50, align: 'right', group: 'P' },
+    { key: 'bonus', label: 'Insentif / Bonus', w: 40, align: 'right', group: 'P' },
     { key: 'gross', label: 'Jumlah Kotor', w: 54, align: 'right', group: 'P' },
     { key: 'absensi', label: 'Potongan Lain', w: 50, align: 'right', group: 'Q' },
     { key: 'kes', label: lbl.kes, w: 46, align: 'right', group: 'Q' },
     { key: 'jht', label: lbl.jht, w: 42, align: 'right', group: 'Q' },
     { key: 'jp', label: lbl.jp, w: 40, align: 'right', group: 'Q' },
-    { key: 'pph', label: 'PPh 21', w: 32, align: 'right', group: 'Q' },
-    { key: 'totalPot', label: 'Jumlah Potongan', w: 50, align: 'right', group: 'Q' },
+    { key: 'pph', label: 'PPh 21', w: 28, align: 'right', group: 'Q' },
+    { key: 'totalPot', label: 'Jumlah Potongan', w: 46, align: 'right', group: 'Q' },
     { key: 'net', label: 'Gaji Bersih', w: 56, align: 'right' },
     { key: 'acc', label: 'No. Rekening', w: 0 },
     { key: 'company', label: 'Iuran BPJS Ditanggung Perusahaan', w: 58, align: 'right' },
   ];
-  // BPJS dimatikan → kolom BPJS & iuran perusahaan disembunyikan
+  // BPJS dimatikan = kolom BPJS & iuran perusahaan disembunyikan
   if (!m.settings.bpjs?.enabled) {
     for (const k of ['kes', 'jht', 'jp', 'company']) cols.splice(cols.findIndex((c) => c.key === k), 1);
     cols.splice(
@@ -273,6 +276,7 @@ export async function sendPayListXlsx(res: Response, rows: PayListRow[], m: Payr
     { key: 'alfa', label: 'Alfa', width: 7 },
     { key: 'perDay', label: 'Upah / Hari', width: 13, money: true },
     { key: 'base', label: 'Upah Dibayar', width: 14, group: 'P', money: true },
+    { key: 'extra', label: 'Shift Tambahan', width: 13, group: 'P', money: true },
     { key: 'bonus', label: 'Insentif / Bonus', width: 13, group: 'P', money: true },
     { key: 'gross', label: 'Jumlah Kotor', width: 14, group: 'P', money: true },
     { key: 'absensi', label: 'Potongan Lain', width: 14, group: 'Q', money: true },
@@ -343,7 +347,7 @@ export async function sendPayListXlsx(res: Response, rows: PayListRow[], m: Payr
         case 'workDays': return r.scheduledDays ?? r.workDays;
         case 'hadir': return r.present;
         case 'acc': return account(r);
-        case 'gross': return { formula: `${L('base')}${n}+${L('bonus')}${n}`, result: v.gross };
+        case 'gross': return { formula: `${L('base')}${n}+${L('extra')}${n}+${L('bonus')}${n}`, result: v.gross };
         case 'totalPot': return { formula: potKeys.map((p) => `${L(p)}${n}`).join('+'), result: v.totalPot };
         case 'net': return { formula: `MAX(0,${L('gross')}${n}-${L('totalPot')}${n})`, result: v.net };
         default: return v[k as keyof Vals];

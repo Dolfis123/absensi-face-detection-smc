@@ -7,6 +7,7 @@
  *    hari kerjanya: 25, 26, 27, … 30). Setiap hari TIDAK MASUK (Alfa, izin, sakit, cuti) dipotong 1 × upah per hari.
  *  - Petugas yang hanya bertugas sebagian periode (baru masuk / keluar di tengah periode): hari masuk × upah per hari.
  *  - Hanya hari masuk yang dibayar (no work no pay, PKWT Pasal 8).
+ *  - Shift tambahan (dicatat Koordinator): dobel, atau dipanggil masuk saat jadwal Off → + 1 × upah per hari per shift.
  *  - Potongan lain (terlambat, absen sekali, BPJS) tersedia tetapi mati secara bawaan.
  *  - Bonus kehadiran sempurna & Petugas Terbaik (penambah, nominal diatur Super Admin).
  *  - PPh 21 (TER kategori A): 0% untuk penghasilan bruto sebulan s.d. Rp 5.400.000; di atas itu ditandai untuk HRD.
@@ -32,6 +33,8 @@ export type AbsenSekaliMode = 'NONE' | 'HALF_DAY' | 'NOMINAL' | 'ACCUMULATE';
 export interface PayrollSettings {
   /** Upah per hari = upah bulanan ÷ angka ini (bawaan 26) */
   dailyDivisor: number;
+  /** Shift tambahan (dobel): dibayar `multiplier` × upah per hari per shift */
+  extraShift: { enabled: boolean; multiplier: number };
   defaultWageKaryawan: number;
   defaultWageKoordinator: number;
   lateDeduction: { enabled: boolean; perCount: number; days: number };
@@ -48,6 +51,7 @@ export const PPH21_ZERO_LIMIT = 5_400_000;
 
 export const DEFAULT_PAYROLL: PayrollSettings = {
   dailyDivisor: 26,
+  extraShift: { enabled: true, multiplier: 1 },
   defaultWageKaryawan: 2_500_000,
   defaultWageKoordinator: 4_000_000,
   lateDeduction: { enabled: false, perCount: 5, days: 1 },
@@ -74,6 +78,7 @@ export async function getPayrollSettings(): Promise<PayrollSettings> {
     return {
       ...DEFAULT_PAYROLL,
       ...v,
+      extraShift: { ...DEFAULT_PAYROLL.extraShift, ...v.extraShift },
       lateDeduction: { ...DEFAULT_PAYROLL.lateDeduction, ...v.lateDeduction },
       absenSekaliDeduction: { ...DEFAULT_PAYROLL.absenSekaliDeduction, ...v.absenSekaliDeduction },
       perfectBonus: { ...DEFAULT_PAYROLL.perfectBonus, ...v.perfectBonus },
@@ -108,6 +113,10 @@ export interface PayInput {
   scheduledDays?: number;
   /** Roster mencakup awal s.d. akhir periode (bukan karyawan baru / keluar di tengah periode) */
   fullPeriod?: boolean;
+  /** Tanggal shift tambahan dalam periode (dobel & masuk saat Off) */
+  extraShiftDates?: string[];
+  /** Bagian dari extraShiftDates: dipanggil masuk saat jadwal Off */
+  extraOffDates?: string[];
 }
 
 const toMin = (t: string) => Number(t.slice(0, 2)) * 60 + Number(t.slice(3, 5));
@@ -128,6 +137,12 @@ export interface PayRow {
   fullMonth: boolean;
   /** Upah dari kehadiran */
   earned: number;
+  /** Shift tambahan (dobel) */
+  extraShifts: number;
+  extraShiftDates: string[];
+  /** Tanggal masuk saat jadwal Off (bagian dari extraShiftDates) */
+  extraOffDates: string[];
+  extraShiftPay: number;
   /** Hari kerja terjadwal dalam periode (roster, tanpa Off & libur) */
   scheduledDays: number;
   /** Pembagi yang dipakai untuk upah per hari */
@@ -191,7 +206,7 @@ export function bpjsOf(baseWage: number, b: BpjsSettings) {
 
 /** Hitung rekap upah satu bulan dari data kehadiran. Fungsi murni (tanpa database). */
 export function computePayroll(inputs: PayInput[], s: PayrollSettings, shiftStart: Map<number, string> = new Map()): PayRow[] {
-  const rows: PayRow[] = inputs.map(({ user, baseWage, summary, days, scheduledDays, fullPeriod: fp }) => {
+  const rows: PayRow[] = inputs.map(({ user, baseWage, summary, days, scheduledDays, fullPeriod: fp, extraShiftDates = [], extraOffDates = [] }) => {
     const early = days
       .filter((d) => d.slots.MASUK && d.shiftId !== null && shiftStart.has(d.shiftId))
       .map((d) => toMin(shiftStart.get(d.shiftId!)!) - toMin(d.slots.MASUK!.time));
@@ -212,6 +227,8 @@ export function computePayroll(inputs: PayInput[], s: PayrollSettings, shiftStar
     const fullPeriod = fp ?? true;
     const earned = fullPeriod ? Math.max(0, baseWage - absentDays * dailyWage) : Math.min(baseWage, paidDays * dailyWage);
     const fullMonth = fullPeriod && absentDays === 0 && paidDays > 0;
+    const xs = s.extraShift ?? DEFAULT_PAYROLL.extraShift;
+    const extraShiftPay = xs.enabled ? Math.round(extraShiftDates.length * dailyWage * xs.multiplier) : 0;
     const perDays = (n: number) => Math.round(n * dailyWage);
     const lateSimulated = perDays(lateUnits);
     const deductLate = s.lateDeduction.enabled ? lateSimulated : 0;
@@ -235,6 +252,10 @@ export function computePayroll(inputs: PayInput[], s: PayrollSettings, shiftStar
       fullPeriod,
       fullMonth,
       earned,
+      extraShifts: extraShiftDates.length,
+      extraShiftDates: [...extraShiftDates].sort(),
+      extraOffDates: [...extraOffDates].sort(),
+      extraShiftPay,
       scheduledDays: sched,
       divisor,
       workDays: summary.hariKerja,
@@ -297,9 +318,9 @@ export function computePayroll(inputs: PayInput[], s: PayrollSettings, shiftStar
   for (const r of rows) {
     r.totalDeduction = Math.min(r.earned, r.deductLate + (r.deductAbsenSekali ?? 0));
     r.totalBonus = r.bonusPerfect + r.bonusRank;
-    r.takeHome = r.earned - r.totalDeduction + r.totalBonus;
+    r.takeHome = r.earned + r.extraShiftPay - r.totalDeduction + r.totalBonus;
     r.heavyDeduction = r.earned < r.baseWage / 2;
-    r.gross = r.earned + r.totalBonus;
+    r.gross = r.earned + r.extraShiftPay + r.totalBonus;
     const b = bpjsOf(r.baseWage, s.bpjs ?? DEFAULT_PAYROLL.bpjs);
     r.bpjsEmployee = b.employee;
     r.bpjsCompany = b.company;

@@ -16,6 +16,7 @@ import payrollRoutes from './routes/payroll';
 import organizationRoutes from './routes/organization';
 import systemRoutes from './routes/system';
 import parkingStatusRoutes from './routes/parkingStatus';
+import extraShiftRoutes from './routes/extraShifts';
 
 export const app = express();
 
@@ -37,6 +38,7 @@ app.use('/api/payroll', requireAuth, payrollRoutes);
 app.use('/api/organization', organizationRoutes); // /public & /logo terbuka, sisanya butuh login
 app.use('/api/system', requireAuth, systemRoutes);
 app.use('/api/parking-status', requireAuth, parkingStatusRoutes);
+app.use('/api/extra-shifts', requireAuth, extraShiftRoutes);
 app.use('/api', requireAuth, monitorRoutes);
 
 app.use('/api', (_req, res) => res.status(404).json({ message: 'Endpoint tidak ditemukan' }));

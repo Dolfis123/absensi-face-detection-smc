@@ -874,6 +874,39 @@ EmployeeWage.init(
   { sequelize, tableName: 'employee_wages', createdAt: false },
 );
 
+/**
+ * Shift tambahan: DOBEL = sudah bertugas di shiftnya lalu lanjut bertugas di shift lain hari itu (mis. menggantikan
+ * rekan yang Alfa); OFF = sedang jadwal Off tetapi dipanggil masuk di suatu shift. Dicatat Koordinator / Super Admin;
+ * dibayar tambahan 1 × upah per hari per shift.
+ * Tabel sendiri — tidak menyentuh tabel users / data wajah / absensi.
+ */
+export class ExtraShift extends Model<InferAttributes<ExtraShift>, InferCreationAttributes<ExtraShift>> {
+  declare id: CreationOptional<number>;
+  declare userId: number;
+  declare date: string;
+  declare shiftId: number;
+  declare kind: CreationOptional<'DOBEL' | 'OFF'>;
+  /** Rekan yang digantikan (boleh kosong) */
+  declare replacesUserId: number | null;
+  declare note: string | null;
+  declare createdById: number;
+  declare createdAt: CreationOptional<Date>;
+}
+ExtraShift.init(
+  {
+    id: { type: DataTypes.INTEGER.UNSIGNED, autoIncrement: true, primaryKey: true },
+    userId: { type: DataTypes.INTEGER.UNSIGNED, allowNull: false, references: { model: 'users', key: 'id' } },
+    date: { type: DataTypes.DATEONLY, allowNull: false },
+    shiftId: { type: DataTypes.INTEGER.UNSIGNED, allowNull: false, references: { model: 'shifts', key: 'id' } },
+    kind: { type: DataTypes.ENUM('DOBEL', 'OFF'), allowNull: false, defaultValue: 'DOBEL' },
+    replacesUserId: { type: DataTypes.INTEGER.UNSIGNED, allowNull: true, references: { model: 'users', key: 'id' } },
+    note: { type: DataTypes.STRING(300), allowNull: true },
+    createdById: { type: DataTypes.INTEGER.UNSIGNED, allowNull: false, references: { model: 'users', key: 'id' } },
+    createdAt: DataTypes.DATE,
+  },
+  { sequelize, tableName: 'extra_shifts', updatedAt: false, indexes: [{ unique: true, fields: ['user_id', 'date', 'shift_id'] }, { fields: ['date'] }] },
+);
+
 /** Rekening bank untuk transfer gaji (tabel sendiri; tidak menyentuh tabel users / data wajah). */
 export class EmployeeBank extends Model<InferAttributes<EmployeeBank>, InferCreationAttributes<EmployeeBank>> {
   declare userId: number;

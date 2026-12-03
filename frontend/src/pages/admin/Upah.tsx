@@ -8,6 +8,7 @@ import { Tabs } from '../parkir/shared';
 
 interface Settings {
   dailyDivisor: number;
+  extraShift: { enabled: boolean; multiplier: number };
   defaultWageKaryawan: number;
   defaultWageKoordinator: number;
   lateDeduction: { enabled: boolean; perCount: number; days: number };
@@ -31,6 +32,8 @@ interface PayRow {
   fullPeriod: boolean;
   fullMonth: boolean;
   earned: number;
+  extraShifts: number;
+  extraShiftPay: number;
   scheduledDays: number;
   workDays: number;
   present: number;
@@ -328,6 +331,11 @@ function Rekap() {
                             `${r.paidDays} hari masuk × ${rp(r.dailyWage)}`
                           )}
                         </div>
+                        {r.extraShifts > 0 && (
+                          <div className="text-xs text-emerald-700">
+                            + {r.extraShifts} shift tambahan {rp(r.extraShiftPay)}
+                          </div>
+                        )}
                       </Td>
                       <Td className="text-center">
                         <span className={r.lateUnits > 0 ? 'font-semibold text-amber-700' : ''}>{r.lateCount}×</span>
@@ -533,6 +541,12 @@ function Pengaturan() {
           <Field label="Dibagi (hari kerja patokan sebulan)" hint={`Upah per hari Petugas = ${rp(f.defaultWageKaryawan)} ÷ ${f.dailyDivisor || 26} = ${rp(daily)}`}>
             <Input type="number" min={1} max={31} value={f.dailyDivisor} onChange={(e) => setF({ ...f, dailyDivisor: num(e.target.value) || 26 })} className="!w-28" />
           </Field>
+          {check('Bayar shift tambahan (dobel)', f.extraShift.enabled, (b) => setF({ ...f, extraShift: { ...f.extraShift, enabled: b } }))}
+          {f.extraShift.enabled && (
+            <Field label="Shift tambahan dibayar (× upah per hari)" hint={`1 shift tambahan = ${rp(Math.round(daily * (f.extraShift.multiplier || 0)))} · dicatat Koordinator di menu Shift Tambahan`}>
+              <Input type="number" step="0.5" min={0} max={5} value={f.extraShift.multiplier} onChange={(e) => setF({ ...f, extraShift: { ...f.extraShift, multiplier: Number(e.target.value) || 0 } })} className="!w-28" />
+            </Field>
+          )}
           <div className="rounded-lg bg-slate-50 p-3 text-sm text-slate-700">
             <p className="font-medium">Contoh Petugas:</p>
             <ul className="mt-1 list-disc space-y-0.5 pl-5">

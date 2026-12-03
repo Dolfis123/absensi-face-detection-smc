@@ -111,7 +111,7 @@ function rekapPage(doc: PDFKit.PDFDocument, rows: PayRow[], m: PayrollMeta) {
     ['Petugas', String(rows.length)],
     ['Total upah dari kehadiran', rupiah(rows.reduce((a, r) => a + earnedOf(r), 0))],
     ['Total potongan lain', rupiah(rows.reduce((a, r) => a + r.totalDeduction, 0))],
-    ['Total bonus', rupiah(rows.reduce((a, r) => a + r.totalBonus, 0))],
+    ['Total shift tambahan & bonus', rupiah(rows.reduce((a, r) => a + (r.extraShiftPay ?? 0) + r.totalBonus, 0))],
     ['Total gaji bersih', rupiah(rows.reduce((a, r) => a + (r.netPay ?? r.takeHome), 0))],
   ];
   const bw = (w - 4 * 8) / 5;
@@ -136,7 +136,7 @@ function rekapPage(doc: PDFKit.PDFDocument, rows: PayRow[], m: PayrollMeta) {
     { label: 'Upah / hari', w: 62, align: 'right' },
     { label: 'Upah dibayar (hari × upah)', w: 82, align: 'right' },
     { label: 'Potongan lain', w: 66, align: 'right' },
-    { label: 'Bonus', w: 58, align: 'right' },
+    { label: 'Shift tambahan / bonus', w: 58, align: 'right' },
     { label: 'BPJS pekerja', w: 56, align: 'right' },
     { label: 'Gaji bersih', w: w - 704, align: 'right' },
   ];
@@ -168,7 +168,7 @@ function rekapPage(doc: PDFKit.PDFDocument, rows: PayRow[], m: PayrollMeta) {
       rupiah(r.dailyWage),
       rupiah(earnedOf(r)) + (r.fullMonth ? '*' : ''),
       r.deductLate + (r.deductAbsenSekali ?? 0) ? `-${rupiah(r.deductLate + (r.deductAbsenSekali ?? 0))}` : r.lateSimulated ? `(${rupiah(r.lateSimulated)})` : '—',
-      r.totalBonus ? `+${rupiah(r.totalBonus)}` : '—',
+      (r.extraShiftPay ?? 0) + r.totalBonus ? `+${rupiah((r.extraShiftPay ?? 0) + r.totalBonus)}` : '—',
       r.bpjsEmployee?.total ? `-${rupiah(r.bpjsEmployee.total)}` : '—',
       rupiah(r.netPay ?? r.takeHome),
     ];
@@ -179,7 +179,7 @@ function rekapPage(doc: PDFKit.PDFDocument, rows: PayRow[], m: PayrollMeta) {
       const color = isName ? LINK : ci === 9 ? (v.startsWith('-') ? BAD : MUTED) : ci === 10 && v !== '—' ? GOOD : ci === 11 ? MUTED : INK;
       doc.font(isName || ci === 12 ? 'Helvetica-Bold' : 'Helvetica').fontSize(8.5).fillColor(color);
       doc.text(v + (isName && r.rank ? `  (Terbaik #${r.rank})` : ''), cx + 4, y + 5.5, { width: c.w - 8, align: c.align ?? 'left', lineBreak: false, underline: isName });
-      // Area klik nama → slip petugas tersebut
+      // Area klik nama = slip petugas tersebut
       if (isName) doc.goTo(cx + 2, y + 1, c.w - 4, 17, `slip-${r.user.id}`);
       cx += c.w;
     });
@@ -192,6 +192,7 @@ function rekapPage(doc: PDFKit.PDFDocument, rows: PayRow[], m: PayrollMeta) {
   const s = m.settings;
   const notes = [
     `Upah dibayar = upah bulanan - hari tidak masuk × upah per hari (upah bulanan ÷ ${s.dailyDivisor ?? 26}). Tanda * = masuk semua hari kerja, dibayar upah bulanan penuh berapa pun jumlah hari kerjanya.`,
+    `Shift tambahan (dobel / dipanggil masuk saat Off, dicatat Koordinator): + ${s.extraShift?.multiplier ?? 1} × upah per hari setiap shift tambahan${s.extraShift && !s.extraShift.enabled ? ' — TIDAK DIBERLAKUKAN' : ''}.`,
     'Hari tidak masuk = Alfa + izin + sakit + cuti; hanya hari masuk yang dibayar (PKWT Pasal 8). Periode kurang dari sebulan, atau petugas baru masuk / keluar di tengah periode: hari masuk × upah per hari.',
     s.lateDeduction.enabled
       ? `Potongan terlambat DIBERLAKUKAN: ${lateRuleText(s)}.`
@@ -287,7 +288,7 @@ function slipPage(doc: PDFKit.PDFDocument, r: PayRow, m: PayrollMeta, linked: bo
       r.absentDays === undefined
         ? 'Upah pokok - potongan mangkir'
         : r.fullMonth
-          ? `Masuk semua hari kerja (${r.scheduledDays} hari) → upah bulanan penuh`
+          ? `Masuk semua hari kerja (${r.scheduledDays} hari) = upah bulanan penuh`
           : r.fullPeriod
             ? `${rupiah(r.baseWage)} - ${r.absentDays} hari tidak masuk × ${rupiah(r.dailyWage)}`
             : `${r.paidDays} hari masuk × ${rupiah(r.dailyWage)}`,
@@ -297,6 +298,13 @@ function slipPage(doc: PDFKit.PDFDocument, r: PayRow, m: PayrollMeta, linked: bo
       'Hari tidak masuk',
       r.absentDays ? `${r.absentDays} hari (Alfa ${r.alfa}, izin ${r.leave.izin}, sakit ${r.leave.sakit}, cuti ${r.leave.cuti}) tidak dibayar` : 'Tidak ada',
       '—',
+    ],
+    [
+      'Shift tambahan',
+      r.extraShifts
+        ? `${r.extraShifts} × ${rupiah(r.dailyWage)} (${r.extraShiftDates.map((d) => `${shortDate(d)}${r.extraOffDates?.includes(d) ? ' saat Off' : ' dobel'}`).join(', ')})`
+        : 'Tidak ada',
+      r.extraShiftPay ? `+ ${rupiah(r.extraShiftPay)}` : '—',
     ],
     [
       'Potongan terlambat',

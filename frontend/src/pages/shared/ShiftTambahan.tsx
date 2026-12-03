@@ -1,0 +1,256 @@
+import { useEffect, useState } from 'react';
+import { useLoad } from '../../components/attendance';
+import { useFeedback } from '../../components/feedback';
+import { Alert, Button, Card, Empty, Field, Input, Loading, PageHeader, PersonCell, Select, Table, Td, Th } from '../../components/ui';
+import { api, errMsg } from '../../lib/api';
+import { useAuth } from '../../lib/auth';
+import { addDays, fmtDate, todayWIT } from '../../lib/format';
+
+interface Person {
+  userId: number;
+  fullName: string;
+  shiftId: number | null;
+  shiftName: string;
+}
+interface Options {
+  date: string;
+  shifts: { id: number; code: string; name: string; startTime: string; endTime: string }[];
+  workers: Person[];
+  absent: Person[];
+  offs: Person[];
+}
+interface Entry {
+  id: number;
+  date: string;
+  userId: number;
+  fullName: string;
+  shiftName: string;
+  kind: 'DOBEL' | 'OFF';
+  replacesName: string | null;
+  note: string | null;
+  createdBy: string;
+  createdById: number;
+}
+
+/**
+ * Shift tambahan, dibayar tambahan 1 × upah per hari di rekap upah:
+ *  - Dobel: sudah bertugas di shiftnya lalu lanjut di shift lain (mis. menggantikan rekan yang Alfa).
+ *  - Dipanggil saat Off: sedang jadwal Off tetapi dipanggil masuk di suatu shift.
+ */
+export default function ShiftTambahan() {
+  const { toast, confirm } = useFeedback();
+  const { user } = useAuth();
+  const today = todayWIT();
+  const [date, setDate] = useState(today);
+  const [kind, setKind] = useState<'DOBEL' | 'OFF'>('DOBEL');
+  const [userId, setUserId] = useState('');
+  const [shiftId, setShiftId] = useState('');
+  const [replacesUserId, setReplacesUserId] = useState('');
+  const [note, setNote] = useState('');
+  const [saving, setSaving] = useState(false);
+  const opts = useLoad(() => api.get<Options>(`/extra-shifts/options?date=${date}`), [date]);
+  const list = useLoad(() => api.get<Entry[]>(`/extra-shifts?from=${addDays(today, -45)}&to=${today}`));
+
+  // Pilih otomatis shift tambahan = shift rekan yang digantikan
+  useEffect(() => {
+    const r = opts.data?.absent.find((a) => String(a.userId) === replacesUserId);
+    if (r?.shiftId) setShiftId(String(r.shiftId));
+  }, [replacesUserId, opts.data]);
+  useEffect(() => {
+    setUserId('');
+    setReplacesUserId('');
+    setShiftId('');
+  }, [date]);
+  useEffect(() => setUserId(''), [kind]);
+
+  const people = kind === 'DOBEL' ? opts.data?.workers : opts.data?.offs;
+  const worker = people?.find((w) => String(w.userId) === userId);
+  // Shift tambahan tidak boleh sama dengan shift petugas itu sendiri hari itu
+  useEffect(() => {
+    if (worker && shiftId === String(worker.shiftId)) setShiftId('');
+  }, [worker, shiftId]);
+
+  async function save() {
+    if (!userId || !shiftId) return toast('Pilih petugas dan shift tambahannya', 'error');
+    setSaving(true);
+    try {
+      await api.post('/extra-shifts', {
+        userId: Number(userId),
+        date,
+        shiftId: Number(shiftId),
+        replacesUserId: replacesUserId ? Number(replacesUserId) : null,
+        note: note || undefined,
+      });
+      toast(`${kind === 'OFF' ? 'Panggilan masuk saat Off' : 'Shift tambahan'} ${worker?.fullName ?? ''} dicatat`);
+      setUserId('');
+      setReplacesUserId('');
+      setShiftId('');
+      setNote('');
+      list.reload();
+    } catch (e) {
+      toast(errMsg(e), 'error');
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function remove(e: Entry) {
+    if (!(await confirm({ title: 'Hapus shift tambahan?', message: `${e.fullName} · ${e.shiftName} · ${fmtDate(e.date, false)}. Upah tambahannya ikut hilang dari rekap.`, confirmLabel: 'Hapus', danger: true }))) return;
+    try {
+      await api.del(`/extra-shifts/${e.id}`);
+      toast('Shift tambahan dihapus');
+      list.reload();
+    } catch (err) {
+      toast(errMsg(err), 'error');
+    }
+  }
+
+  return (
+    <>
+      <PageHeader title="Shift Tambahan" subtitle="Dobel (lanjut setelah shiftnya) atau dipanggil masuk saat jadwal Off — dibayar tambahan 1 × upah per hari" />
+
+      <div className="grid gap-4 lg:grid-cols-[380px_1fr]">
+        <Card title="Catat shift tambahan">
+          {opts.loading && !opts.data ? (
+            <Loading />
+          ) : !opts.data ? (
+            <Alert>{opts.error}</Alert>
+          ) : (
+            <div className="space-y-3">
+              <Field label="Tanggal">
+                <Input type="date" value={date} max={today} min={addDays(today, -45)} onChange={(e) => e.target.value && setDate(e.target.value)} />
+              </Field>
+              <div className="grid grid-cols-2 gap-2">
+                {(
+                  [
+                    ['DOBEL', 'Dobel', 'Sudah jaga shiftnya, lanjut shift lain'],
+                    ['OFF', 'Dipanggil saat Off', 'Jadwalnya Off, dipanggil masuk'],
+                  ] as const
+                ).map(([k, label, hint]) => (
+                  <button
+                    key={k}
+                    type="button"
+                    onClick={() => setKind(k)}
+                    className={`rounded-lg border p-2.5 text-left text-sm transition ${kind === k ? 'border-brand-500 bg-brand-50 ring-1 ring-brand-500' : 'border-slate-200 hover:bg-slate-50'}`}
+                  >
+                    <span className="block font-semibold">{label}</span>
+                    <span className="block text-xs text-slate-500">{hint}</span>
+                  </button>
+                ))}
+              </div>
+              <Field label="Menggantikan (rekan yang tidak masuk)" hint="Boleh dikosongkan bila bukan menggantikan orang tertentu">
+                <Select value={replacesUserId} onChange={(e) => setReplacesUserId(e.target.value)}>
+                  <option value="">— Tidak menggantikan siapa pun —</option>
+                  {opts.data.absent.map((a) => (
+                    <option key={a.userId} value={a.userId}>
+                      {a.fullName} · {a.shiftName}
+                    </option>
+                  ))}
+                </Select>
+              </Field>
+              <Field
+                label={kind === 'DOBEL' ? 'Petugas yang lanjut bertugas' : 'Petugas yang dipanggil masuk'}
+                hint={kind === 'DOBEL' ? 'Hanya petugas yang sudah absen masuk di shiftnya hari itu' : 'Petugas yang jadwalnya Off (atau tidak terjadwal) hari itu'}
+              >
+                <Select value={userId} onChange={(e) => setUserId(e.target.value)}>
+                  <option value="">— Pilih petugas —</option>
+                  {(people ?? [])
+                    .filter((w) => String(w.userId) !== replacesUserId)
+                    .map((w) => (
+                      <option key={w.userId} value={w.userId}>
+                        {w.fullName} · {kind === 'DOBEL' ? `sudah bertugas ${w.shiftName}` : w.shiftName}
+                      </option>
+                    ))}
+                </Select>
+              </Field>
+              <Field label="Shift tambahan">
+                <Select value={shiftId} onChange={(e) => setShiftId(e.target.value)}>
+                  <option value="">— Pilih shift —</option>
+                  {opts.data.shifts
+                    .filter((s) => s.id !== worker?.shiftId)
+                    .map((s) => (
+                      <option key={s.id} value={s.id}>
+                        {s.name} · {s.startTime}–{s.endTime}
+                      </option>
+                    ))}
+                </Select>
+              </Field>
+              <Field label="Catatan (opsional)">
+                <Input value={note} maxLength={300} placeholder="Mis. Fredrik Alfa, Daud lanjut jaga KM" onChange={(e) => setNote(e.target.value)} />
+              </Field>
+              {worker && shiftId && (
+                <Alert kind="info">
+                  {kind === 'DOBEL' ? (
+                    <>
+                      {worker.fullName} dibayar <b>2 × upah per hari</b> untuk {fmtDate(date, false)}: {worker.shiftName} + shift tambahan.
+                    </>
+                  ) : (
+                    <>
+                      {worker.fullName} sedang Off pada {fmtDate(date, false)} dan dipanggil masuk: dibayar <b>tambahan 1 × upah per hari</b>.
+                    </>
+                  )}
+                </Alert>
+              )}
+              <Button className="w-full" icon="plus" loading={saving} disabled={!userId || !shiftId} onClick={save}>
+                Simpan Shift Tambahan
+              </Button>
+              {(people ?? []).length === 0 && (
+                <p className="text-xs text-amber-700">{kind === 'DOBEL' ? 'Belum ada petugas yang absen masuk pada tanggal ini.' : 'Tidak ada petugas yang Off pada tanggal ini.'}</p>
+              )}
+              {kind === 'OFF' && (
+                <p className="text-xs text-slate-500">Petugas yang dipanggil saat Off tidak absen lewat wajah (jadwalnya Off). Pastikan ia benar-benar bertugas sebelum dicatat.</p>
+              )}
+            </div>
+          )}
+        </Card>
+
+        <Card title="Riwayat 45 hari terakhir" subtitle="Masuk otomatis ke Rekap Upah, slip, dan Daftar Gaji">
+          {list.loading && !list.data ? (
+            <Loading />
+          ) : !list.data ? (
+            <Alert>{list.error}</Alert>
+          ) : list.data.length === 0 ? (
+            <Empty title="Belum ada shift tambahan" />
+          ) : (
+            <Table>
+              <thead>
+                <tr>
+                  <Th>Tanggal</Th>
+                  <Th>Petugas</Th>
+                  <Th>Jenis</Th>
+                  <Th>Shift tambahan</Th>
+                  <Th>Menggantikan</Th>
+                  <Th />
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100 bg-white">
+                {list.data.map((e) => (
+                  <tr key={e.id}>
+                    <Td className="whitespace-nowrap">{fmtDate(e.date, false)}</Td>
+                    <Td>
+                      <PersonCell name={e.fullName} sub={e.note ?? `dicatat ${e.createdBy}`} />
+                    </Td>
+                    <Td className="whitespace-nowrap">
+                      <span className={`rounded-full px-2 py-0.5 text-xs font-medium ${e.kind === 'OFF' ? 'bg-violet-100 text-violet-800' : 'bg-sky-100 text-sky-800'}`}>
+                        {e.kind === 'OFF' ? 'Saat Off' : 'Dobel'}
+                      </span>
+                    </Td>
+                    <Td className="whitespace-nowrap">{e.shiftName}</Td>
+                    <Td>{e.replacesName ?? '—'}</Td>
+                    <Td>
+                      {(user?.role === 'SUPER_ADMIN' || user?.id === e.createdById) && (
+                        <Button variant="ghost" className="!px-2 !py-1 text-xs text-rose-700" onClick={() => remove(e)}>
+                          Hapus
+                        </Button>
+                      )}
+                    </Td>
+                  </tr>
+                ))}
+              </tbody>
+            </Table>
+          )}
+        </Card>
+      </div>
+    </>
+  );
+}

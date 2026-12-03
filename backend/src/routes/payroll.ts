@@ -2,7 +2,7 @@ import { Router } from 'express';
 import { z } from 'zod';
 import { currentUser, requireRole } from '../middleware/auth';
 import { Op } from 'sequelize';
-import { ATTENDEE_ROLES, EmployeeBank, EmployeeSchedule, EmployeeWage, Holiday, PayrollPublication, sequelize, User } from '../models';
+import { ATTENDEE_ROLES, EmployeeBank, EmployeeSchedule, EmployeeWage, ExtraShift, Holiday, PayrollPublication, sequelize, User } from '../models';
 import { getDisciplineSettings } from '../services/discipline';
 import { computePayroll, getPayrollSettings, PayrollSettings, savePayrollSettings } from '../services/payroll';
 import { PayrollMeta, sendCertificatePdf, sendPayrollPdf } from '../services/payrollPdf';
@@ -65,9 +65,16 @@ async function periodData(p: Period) {
   const fullPeriodOf = new Map(
     span.map((x) => [x.userId, monthLong && String(x.first).slice(0, 10) <= addDays(from, 6) && String(x.last).slice(0, 10) >= addDays(endCheck, -6)]),
   );
+  // Shift tambahan (dobel) yang dicatat Koordinator dalam periode
+  const extras = new Map<number, string[]>();
+  const extraOffs = new Map<number, string[]>();
+  for (const x of await ExtraShift.findAll({ where: { date: { [Op.between]: [from, until] } }, attributes: ['userId', 'date', 'kind'] })) {
+    extras.set(x.userId, [...(extras.get(x.userId) ?? []), x.date]);
+    if (x.kind === 'OFF') extraOffs.set(x.userId, [...(extraOffs.get(x.userId) ?? []), x.date]);
+  }
   const inputs = recap
     .filter((r) => active.has(r.user.id) || r.summary.hariKerja > 0)
-    .map((r) => ({ user: { id: r.user.id, fullName: r.user.fullName, nik: r.user.nik, role: r.user.role }, baseWage: wageOf.get(r.user.id) ?? defaultWage(r.user.role, s), summary: r.summary, days: r.days, scheduledDays: scheduled.get(r.user.id) ?? 0, fullPeriod: fullPeriodOf.get(r.user.id) ?? false }));
+    .map((r) => ({ user: { id: r.user.id, fullName: r.user.fullName, nik: r.user.nik, role: r.user.role }, baseWage: wageOf.get(r.user.id) ?? defaultWage(r.user.role, s), summary: r.summary, days: r.days, scheduledDays: scheduled.get(r.user.id) ?? 0, fullPeriod: fullPeriodOf.get(r.user.id) ?? false, extraShiftDates: extras.get(r.user.id) ?? [], extraOffDates: extraOffs.get(r.user.id) ?? [] }));
   const banks = new Map((await EmployeeBank.findAll()).map((b) => [b.userId, b]));
   const rows = computePayroll(inputs, s, new Map([...shifts.values()].map((sh) => [sh.id, sh.startTime]))).map((r) => ({
     ...r,
@@ -318,6 +325,7 @@ router.put(
     const body: PayrollSettings = z
       .object({
         dailyDivisor: z.number().int().min(1).max(31),
+        extraShift: z.object({ enabled: z.boolean(), multiplier: z.number().min(0).max(5) }),
         defaultWageKaryawan: money,
         defaultWageKoordinator: money,
         lateDeduction: z.object({ enabled: z.boolean(), perCount: z.number().int().min(1).max(31), days: z.number().int().min(1).max(5) }),
