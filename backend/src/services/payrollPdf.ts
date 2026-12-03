@@ -82,11 +82,12 @@ export function sendPayrollPdf(res: Response, rows: PayRow[], m: PayrollMeta, fi
   doc.end();
 }
 
-/** Keterangan dasar upah per hari (slip lama tanpa dailyBasis = pembagi tetap). */
+/** Upah dari kehadiran (slip lama sebelum aturan harian: upah pokok − potongan mangkir). */
+export const earnedOf = (r: PayRow) => r.earned ?? r.baseWage - (r.deductMangkir ?? 0);
+
+/** Keterangan aturan upah. */
 function basisText(s: PayrollMeta['settings']) {
-  return (s.dailyBasis ?? 'TETAP') === 'JADWAL'
-    ? 'Upah per hari = Upah Pokok ÷ hari kerja terjadwal bulan ini (no work no pay, PKWT Pasal 8)'
-    : `Upah per hari = Upah Pokok ÷ ${s.divisor} (no work no pay, PKWT Pasal 8)`;
+  return `Upah per hari = upah bulanan ÷ ${s.dailyDivisor ?? 26}; dibayar = hari masuk × upah per hari, hadir penuh = upah bulanan penuh`;
 }
 
 function rekapPage(doc: PDFKit.PDFDocument, rows: PayRow[], m: PayrollMeta) {
@@ -108,8 +109,8 @@ function rekapPage(doc: PDFKit.PDFDocument, rows: PayRow[], m: PayrollMeta) {
   // Angka utama
   const totals = [
     ['Petugas', String(rows.length)],
-    ['Total upah pokok', rupiah(rows.reduce((a, r) => a + r.baseWage, 0))],
-    ['Total potongan', rupiah(rows.reduce((a, r) => a + r.totalDeduction, 0))],
+    ['Total upah dari kehadiran', rupiah(rows.reduce((a, r) => a + earnedOf(r), 0))],
+    ['Total potongan lain', rupiah(rows.reduce((a, r) => a + r.totalDeduction, 0))],
     ['Total bonus', rupiah(rows.reduce((a, r) => a + r.totalBonus, 0))],
     ['Total gaji bersih', rupiah(rows.reduce((a, r) => a + (r.netPay ?? r.takeHome), 0))],
   ];
@@ -126,18 +127,18 @@ function rekapPage(doc: PDFKit.PDFDocument, rows: PayRow[], m: PayrollMeta) {
   // Tabel rekap: nama = tautan ke slip
   const cols: { label: string; w: number; align?: 'left' | 'right' | 'center' }[] = [
     { label: 'No', w: 22, align: 'center' },
-    { label: 'Nama petugas (klik untuk slip)', w: 140 },
+    { label: 'Nama petugas (klik untuk slip)', w: 130 },
     { label: 'Hari kerja', w: 44, align: 'center' },
     { label: 'Hadir', w: 36, align: 'center' },
     { label: 'Terlambat', w: 54, align: 'center' },
     { label: 'Alfa', w: 32, align: 'center' },
     { label: 'Izin/Sakit/Cuti', w: 58, align: 'center' },
-    { label: 'Upah pokok', w: 70, align: 'right' },
-    { label: 'Pot. mangkir', w: 64, align: 'right' },
-    { label: 'Pot. terlambat / absen sekali', w: 66, align: 'right' },
+    { label: 'Upah / hari', w: 62, align: 'right' },
+    { label: 'Upah dibayar (hari × upah)', w: 82, align: 'right' },
+    { label: 'Potongan lain', w: 66, align: 'right' },
     { label: 'Bonus', w: 58, align: 'right' },
     { label: 'BPJS pekerja', w: 56, align: 'right' },
-    { label: 'Gaji bersih', w: w - 700, align: 'right' },
+    { label: 'Gaji bersih', w: w - 704, align: 'right' },
   ];
   const head = () => {
     doc.rect(x, y, w, 24).fill('#eef2f7');
@@ -159,13 +160,13 @@ function rekapPage(doc: PDFKit.PDFDocument, rows: PayRow[], m: PayrollMeta) {
     const vals = [
       String(i + 1),
       r.user.fullName,
-      String(r.workDays),
+      String(r.scheduledDays ?? r.workDays),
       String(r.present),
       String(r.lateCount),
       String(r.alfa),
       `${r.leave.izin}/${r.leave.sakit}/${r.leave.cuti}`,
-      rupiah(r.baseWage),
-      r.deductMangkir ? `-${rupiah(r.deductMangkir)}` : '—',
+      rupiah(r.dailyWage),
+      rupiah(earnedOf(r)) + (r.fullMonth ? '*' : ''),
       r.deductLate + (r.deductAbsenSekali ?? 0) ? `-${rupiah(r.deductLate + (r.deductAbsenSekali ?? 0))}` : r.lateSimulated ? `(${rupiah(r.lateSimulated)})` : '—',
       r.totalBonus ? `+${rupiah(r.totalBonus)}` : '—',
       r.bpjsEmployee?.total ? `-${rupiah(r.bpjsEmployee.total)}` : '—',
@@ -175,7 +176,7 @@ function rekapPage(doc: PDFKit.PDFDocument, rows: PayRow[], m: PayrollMeta) {
     vals.forEach((v, ci) => {
       const c = cols[ci];
       const isName = ci === 1;
-      const color = isName ? LINK : ci === 8 || ci === 9 ? (v.startsWith('-') ? BAD : MUTED) : ci === 10 && v !== '—' ? GOOD : ci === 11 ? MUTED : INK;
+      const color = isName ? LINK : ci === 9 ? (v.startsWith('-') ? BAD : MUTED) : ci === 10 && v !== '—' ? GOOD : ci === 11 ? MUTED : INK;
       doc.font(isName || ci === 12 ? 'Helvetica-Bold' : 'Helvetica').fontSize(8.5).fillColor(color);
       doc.text(v + (isName && r.rank ? `  (Terbaik #${r.rank})` : ''), cx + 4, y + 5.5, { width: c.w - 8, align: c.align ?? 'left', lineBreak: false, underline: isName });
       // Area klik nama → slip petugas tersebut
@@ -190,12 +191,8 @@ function rekapPage(doc: PDFKit.PDFDocument, rows: PayRow[], m: PayrollMeta) {
   y += 8;
   const s = m.settings;
   const notes = [
-    ...(m.wageNote ? [`${m.wageNote}.`] : []),
-    !s.mangkirDeduction || s.mangkirDeduction.enabled
-      ? s.mangkirDeduction?.mode === 'NOMINAL'
-        ? `Potongan mangkir (Alfa): ${rupiah(s.mangkirDeduction.amount)} untuk setiap hari mangkir (nominal tetap), sesuai PKWT Pasal 8 (no work no pay).`
-        : `Potongan mangkir (Alfa): 1 × upah per hari untuk setiap hari mangkir, sesuai PKWT Pasal 8 (no work no pay).`
-      : 'Potongan mangkir TIDAK DIBERLAKUKAN (dimatikan di Pengaturan).',
+    `Upah dibayar = hari dibayar × upah per hari (upah bulanan ÷ ${s.dailyDivisor ?? 26}), paling banyak upah bulanan. Tanda * = hadir penuh tanpa Alfa, dibayar upah bulanan penuh. Hari mangkir tidak dibayar (PKWT Pasal 8).`,
+    s.paidLeave === false ? 'Izin/sakit/cuti tidak dibayar.' : 'Izin/sakit/cuti yang disetujui tetap dibayar seperti hari masuk.',
     s.lateDeduction.enabled
       ? `Potongan terlambat DIBERLAKUKAN: ${lateRuleText(s)}.`
       : `Potongan terlambat TIDAK DIBERLAKUKAN. Angka dalam kurung adalah simulasi bila aturan (${lateRuleText(s)}) diberlakukan; tidak mengurangi upah.`,
@@ -240,9 +237,8 @@ function slipPage(doc: PDFKit.PDFDocument, r: PayRow, m: PayrollMeta, linked: bo
     ['Nama', r.user.fullName],
     ['NIK', r.user.nik],
     ['Jabatan', position(r.user.role, m.kop) || '-'],
-    ['Upah pokok', `${rupiah(r.baseWage)} ${m.periodKind === 'RANGE' ? 'untuk periode ini' : 'per bulan'}`],
-    ['Upah per hari', `${rupiah(r.dailyWage)} (Upah Pokok ÷ ${r.divisor ?? m.settings.divisor}${(m.settings.dailyBasis ?? 'TETAP') === 'JADWAL' ? ' hari kerja terjadwal' : ''})`],
-    ['Potongan/hari', m.settings.mangkirDeduction && !m.settings.mangkirDeduction.enabled ? 'Tidak diberlakukan' : rupiah(r.deductPerDay ?? r.dailyWage)],
+    ['Upah per hari', `${rupiah(r.dailyWage)} (${rupiah(r.baseWage)} ÷ ${r.divisor ?? m.settings.dailyDivisor ?? 26})`],
+    ['Hadir penuh', `${rupiah(r.baseWage)} per bulan`],
   ];
   for (const [k, v] of ident) {
     doc.font('Helvetica').fontSize(9.5).fillColor(MUTED).text(k, x, y, { width: 90 });
@@ -260,7 +256,7 @@ function slipPage(doc: PDFKit.PDFDocument, r: PayRow, m: PayrollMeta, linked: bo
   doc.font('Helvetica-Bold').fontSize(10).fillColor(INK).text('Rekap kehadiran', x, y);
   y = doc.y + 4;
   const att: [string, number][] = [
-    ['Hari kerja terjadwal', r.workDays],
+    ['Hari kerja terjadwal', r.scheduledDays ?? r.workDays],
     ['Hadir', r.present],
     ['Tepat waktu', r.onTime],
     ['Terlambat masuk', r.lateCount],
@@ -286,14 +282,16 @@ function slipPage(doc: PDFKit.PDFDocument, r: PayRow, m: PayrollMeta, linked: bo
   y = doc.y + 4;
   const s = m.settings;
   const lines: [string, string, string][] = [
-    ['Upah pokok', '', rupiah(r.baseWage)],
     [
-      'Potongan mangkir',
-      s.mangkirDeduction && !s.mangkirDeduction.enabled
-        ? `Tidak diberlakukan (${r.alfa} hari mangkir)`
-        : `${r.alfa} hari × ${rupiah(r.deductPerDay ?? r.dailyWage)}${s.mangkirDeduction?.mode === 'NOMINAL' ? ' (nominal tetap per hari)' : ''} (PKWT Pasal 8)`,
-      r.deductMangkir ? `- ${rupiah(r.deductMangkir)}` : '—',
+      'Upah dari kehadiran',
+      r.fullMonth
+        ? `Hadir penuh (${r.scheduledDays} hari kerja, tanpa Alfa) → upah bulanan penuh`
+        : r.paidDays !== undefined
+          ? `${r.paidDays} hari dibayar × ${rupiah(r.dailyWage)}${r.paidDays * r.dailyWage > r.baseWage ? ' (maks. upah bulanan)' : ''}`
+          : `Upah pokok − potongan mangkir`,
+      rupiah(earnedOf(r)),
     ],
+    ['Hari mangkir (Alfa)', r.alfa ? `${r.alfa} hari tidak dibayar (PKWT Pasal 8)` : 'Tidak ada', '—'],
     [
       'Potongan terlambat',
       s.lateDeduction.enabled

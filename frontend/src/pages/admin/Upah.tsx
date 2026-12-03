@@ -7,9 +7,9 @@ import { addDays, fmtDate, todayWIT } from '../../lib/format';
 import { Tabs } from '../parkir/shared';
 
 interface Settings {
-  dailyBasis: 'JADWAL' | 'TETAP';
-  mangkirDeduction: { enabled: boolean; mode: 'UPAH_HARIAN' | 'NOMINAL'; amount: number };
-  divisor: number;
+  dailyDivisor: number;
+  paidLeave: boolean;
+  fullMonthMinDays: number;
   defaultWageKaryawan: number;
   defaultWageKoordinator: number;
   lateDeduction: { enabled: boolean; perCount: number; days: number };
@@ -28,6 +28,10 @@ interface PayRow {
   baseWage: number;
   dailyWage: number;
   divisor: number;
+  paidDays: number;
+  fullMonth: boolean;
+  earned: number;
+  scheduledDays: number;
   workDays: number;
   present: number;
   onTime: number;
@@ -38,8 +42,6 @@ interface PayRow {
   offDays: number;
   alfaDates: string[];
   lateDates: string[];
-  deductPerDay: number;
-  deductMangkir: number;
   lateUnits: number;
   lateSimulated: number;
   deductLate: number;
@@ -95,7 +97,7 @@ export default function Upah() {
   const [tab, setTab] = useState<'rekap' | 'upah' | 'pengaturan'>('rekap');
   return (
     <>
-      <PageHeader title="Rekap Upah Kehadiran" subtitle="Upah pokok PKWT, potongan mangkir (Pasal 8), dan penghargaan kehadiran — khusus Super Admin" />
+      <PageHeader title="Rekap Upah Kehadiran" subtitle="Upah = hari masuk × upah per hari (hadir penuh = upah sebulan penuh) — khusus Super Admin" />
       <Tabs
         tabs={[
           { key: 'rekap', label: 'Rekap Bulanan' },
@@ -124,10 +126,9 @@ function Rekap() {
   const endMonth = Number(today.slice(8, 10)) > 22 ? today.slice(0, 7) : monthBefore(today.slice(0, 7));
   const [from, setFrom] = useState(`${monthBefore(endMonth)}-23`);
   const [to, setTo] = useState(`${endMonth}-22`);
-  const [wage, setWage] = useState<'PENUH' | 'PROPORSIONAL'>('PENUH');
   const rangeOk = !!from && !!to && from <= to;
   const base = mode === 'BULAN' ? `/payroll/months/${month}` : '/payroll/range';
-  const qs = mode === 'BULAN' ? '' : `?from=${from}&to=${to}&wage=${wage}`;
+  const qs = mode === 'BULAN' ? '' : `?from=${from}&to=${to}`;
   const tag = mode === 'BULAN' ? month : `${from}_sd_${to}`;
   const { data, error, loading, reload } = useLoad(
     () => (mode === 'RENTANG' && !rangeOk ? Promise.reject(new Error('Tanggal akhir harus sesudah tanggal awal')) : api.get<MonthData>(`${base}${qs}`)),
@@ -173,12 +174,6 @@ function Rekap() {
               <Field label="Sampai tanggal">
                 <Input type="date" value={to} min={from} onChange={(e) => e.target.value && setTo(e.target.value)} />
               </Field>
-              <Field label="Upah pokok">
-                <Select value={wage} onChange={(e) => setWage(e.target.value as 'PENUH' | 'PROPORSIONAL')}>
-                  <option value="PENUH">Penuh (1 periode gaji)</option>
-                  <option value="PROPORSIONAL">Proporsional jumlah hari</option>
-                </Select>
-              </Field>
             </>
           )}
           <Button icon="download" loading={busy === 'all'} disabled={!rows.length} onClick={() => dl(`${base}/pdf${qs}`, `rekap-upah-kehadiran_${tag}.pdf`, 'all')}>
@@ -191,11 +186,7 @@ function Rekap() {
             Daftar Gaji (Excel)
           </Button>
           <p className="text-xs text-slate-500 sm:ml-auto sm:max-w-xs">
-            {mode === 'RENTANG'
-              ? wage === 'PENUH'
-                ? 'Upah pokok penuh: rentang dianggap satu periode gaji (mis. 23 Okt – 22 Nov). Untuk rentang pendek pilih "Proporsional".'
-                : 'Upah pokok proporsional: upah sebulan × jumlah hari periode ÷ 30 (paling banyak upah sebulan).'
-              : 'PDF interaktif: klik nama di tabel rekap untuk melompat ke slip petugas; tiap slip punya tautan kembali dan daftar isi (bookmark).'}
+            Upah = hari masuk × upah per hari (paling banyak upah sebulan). Hadir penuh tanpa Alfa = upah sebulan penuh, baik 25, 26, atau 27 hari kerja.
           </p>
         </div>
       </Card>
@@ -230,8 +221,8 @@ function Rekap() {
             </Alert>
           )}
           <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-            <StatCard label="Total upah pokok" value={<span className="text-xl">{rp(sum((r) => r.baseWage))}</span>} icon="users" sub={`${rows.length} karyawan`} />
-            <StatCard label="Total potongan" value={<span className="text-xl">{rp(sum((r) => r.totalDeduction))}</span>} icon="userX" tone="rose" sub={`${sum((r) => r.alfa)} hari mangkir`} />
+            <StatCard label="Total upah dari kehadiran" value={<span className="text-xl">{rp(sum((r) => r.earned ?? r.baseWage))}</span>} icon="users" sub={`${rows.length} karyawan · ${rows.filter((r) => r.fullMonth).length} hadir penuh`} />
+            <StatCard label="Hari mangkir" value={<span className="text-xl">{sum((r) => r.alfa)} hari</span>} icon="userX" tone="rose" sub={sum((r) => r.totalDeduction) ? `Potongan lain ${rp(sum((r) => r.totalDeduction))}` : 'Hari mangkir tidak dibayar'} />
             <StatCard label="Total bonus" value={<span className="text-xl">{rp(sum((r) => r.totalBonus))}</span>} icon="sparkles" tone="violet" sub={`${rows.filter((r) => r.perfect).length} hadir sempurna`} />
             <StatCard
               label="Total gaji bersih"
@@ -277,12 +268,13 @@ function Rekap() {
                 <thead>
                   <tr>
                     <Th>Karyawan</Th>
-                    <Th className="text-right">Upah pokok</Th>
-                    <Th className="text-center">Hadir / Hari kerja</Th>
-                    <Th className="text-center">Terlambat</Th>
+                    <Th className="text-center">Hari kerja</Th>
+                    <Th className="text-center">Hari masuk</Th>
                     <Th className="text-center">Mangkir</Th>
                     <Th className="text-center">Izin/Sakit/Cuti</Th>
-                    <Th className="text-right">Potongan</Th>
+                    <Th className="text-right">Upah dibayar</Th>
+                    <Th className="text-center">Terlambat</Th>
+                    <Th className="text-right">Potongan lain</Th>
                     <Th className="text-right">Bonus</Th>
                     {s?.bpjs.enabled && <Th className="text-right">BPJS</Th>}
                     <Th className="text-right">Gaji bersih</Th>
@@ -306,20 +298,32 @@ function Rekap() {
                           }
                         />
                       </Td>
-                      <Td className="whitespace-nowrap text-right">
-                        {rp(r.baseWage)}
-                        <div className="text-xs text-slate-500">
-                          Upah {rp(r.dailyWage)}/hari · ÷{r.divisor}
-                        </div>
-                        <div className="text-xs text-rose-700">{s?.mangkirDeduction.enabled ? `Potong ${rp(r.deductPerDay ?? r.dailyWage)}/hari Alfa` : 'Potongan Alfa mati'}</div>
-                      </Td>
+                      <Td className="text-center">{r.scheduledDays ?? r.workDays}</Td>
                       <Td className="text-center">
-                        {r.present}/{r.workDays}
+                        <span className="font-semibold">{r.present}</span>
+                        {r.paidDays !== r.present && <div className="whitespace-nowrap text-xs text-slate-500">dibayar {r.paidDays} hari</div>}
                         {r.absenSekali > 0 && (
                           <div className={`whitespace-nowrap text-xs ${r.deductAbsenSekali ? 'text-rose-700' : 'text-amber-700'}`}>
                             absen sekali {r.absenSekali}×{r.deductAbsenSekali ? ` · -${rp(r.deductAbsenSekali)}` : ''}
                           </div>
                         )}
+                      </Td>
+                      <Td className="text-center">
+                        <span className={r.alfa > 0 ? 'font-semibold text-rose-700' : ''}>{r.alfa} hari</span>
+                        {r.alfa > 0 && <div className="whitespace-nowrap text-xs text-slate-500">tidak dibayar</div>}
+                      </Td>
+                      <Td className="text-center text-sm">
+                        {r.leave.izin}/{r.leave.sakit}/{r.leave.cuti}
+                      </Td>
+                      <Td className="whitespace-nowrap text-right">
+                        <span className="font-semibold">{rp(r.earned)}</span>
+                        <div className="text-xs text-slate-500">
+                          {r.fullMonth ? (
+                            <span className="text-emerald-700">Hadir penuh ✓</span>
+                          ) : (
+                            `${r.paidDays} × ${rp(r.dailyWage)}${r.paidDays * r.dailyWage > r.baseWage ? ' (maks.)' : ''}`
+                          )}
+                        </div>
                       </Td>
                       <Td className="text-center">
                         <span className={r.lateUnits > 0 ? 'font-semibold text-amber-700' : ''}>{r.lateCount}×</span>
@@ -329,17 +333,6 @@ function Rekap() {
                             {rp(r.lateSimulated)}
                           </div>
                         )}
-                      </Td>
-                      <Td className="text-center">
-                        <span className={r.alfa > 0 ? 'font-semibold text-rose-700' : ''}>{r.alfa} hari</span>
-                        {r.alfa > 0 && s?.mangkirDeduction.enabled && (
-                          <div className="whitespace-nowrap text-xs text-slate-500">
-                            {r.alfa} × {rp(r.deductPerDay ?? r.dailyWage)}
-                          </div>
-                        )}
-                      </Td>
-                      <Td className="text-center text-sm">
-                        {r.leave.izin}/{r.leave.sakit}/{r.leave.cuti}
                       </Td>
                       <Td className="whitespace-nowrap text-right text-rose-700">{r.totalDeduction ? `-${rp(r.totalDeduction)}` : '-'}</Td>
                       <Td className="whitespace-nowrap text-right text-emerald-700">{r.totalBonus ? `+${rp(r.totalBonus)}` : '-'}</Td>
@@ -351,7 +344,7 @@ function Rekap() {
                         <div className={`text-xs font-normal ${r.bank?.account ? 'text-slate-500' : 'text-amber-700'}`}>
                           {r.bank?.account ? `${r.bank.name ? `${r.bank.name} ` : ''}${r.bank.account}` : 'Rekening belum diisi'}
                         </div>
-                        {r.heavyDeduction && <div className="text-xs font-normal text-rose-700">Potongan &gt; 50% — cek HRD</div>}
+                        {r.heavyDeduction && <div className="text-xs font-normal text-rose-700">Dibayar &lt; 50% — cek HRD</div>}
                         {r.pph21Check && <div className="text-xs font-normal text-amber-700">PPh 21 dihitung HRD</div>}
                       </Td>
                       {data.publication && !data.publication.withdrawnAt && (
@@ -526,53 +519,26 @@ function Pengaturan() {
     }
   }
 
-  // Contoh hitungan: pembagi tetap, atau 26 hari kerja terjadwal (pola 1 Off per minggu)
-  const exampleDays = f.dailyBasis === 'JADWAL' ? 26 : f.divisor || 1;
-  const daily = Math.round(f.defaultWageKaryawan / exampleDays);
+  const daily = Math.round(f.defaultWageKaryawan / (f.dailyDivisor || 26));
   return (
     <div className="grid gap-4 lg:grid-cols-2">
-      <Card title="Upah dasar" subtitle="PKWT Pasal 8: no work no pay — upah hari mangkir tidak dibayar">
+      <Card title="Upah per hari" subtitle="Upah = hari masuk × upah per hari. Hadir penuh = upah sebulan penuh.">
         <div className="space-y-3">
-          {money('Upah bawaan Petugas Parkir', f.defaultWageKaryawan, (n) => setF({ ...f, defaultWageKaryawan: n }))}
-          {money('Upah bawaan Koordinator', f.defaultWageKoordinator, (n) => setF({ ...f, defaultWageKoordinator: n }))}
-          <Field
-            label="Dasar upah per hari"
-            hint={f.dailyBasis === 'JADWAL' ? `Dihitung per karyawan dari roster. Contoh 26 hari kerja: ${rp(daily)}/hari` : `Upah per hari Petugas = ${rp(daily)}`}
-          >
-            <Select value={f.dailyBasis} onChange={(e) => setF({ ...f, dailyBasis: e.target.value as Settings['dailyBasis'] })}>
-              <option value="JADWAL">Upah pokok ÷ hari kerja terjadwal bulan itu</option>
-              <option value="TETAP">Upah pokok ÷ angka tetap</option>
-            </Select>
+          {money('Upah sebulan Petugas Parkir', f.defaultWageKaryawan, (n) => setF({ ...f, defaultWageKaryawan: n }))}
+          {money('Upah sebulan Koordinator', f.defaultWageKoordinator, (n) => setF({ ...f, defaultWageKoordinator: n }))}
+          <Field label="Dibagi (hari kerja patokan sebulan)" hint={`Upah per hari Petugas = ${rp(f.defaultWageKaryawan)} ÷ ${f.dailyDivisor || 26} = ${rp(daily)}`}>
+            <Input type="number" min={1} max={31} value={f.dailyDivisor} onChange={(e) => setF({ ...f, dailyDivisor: num(e.target.value) || 26 })} className="!w-28" />
           </Field>
-          {f.dailyBasis === 'TETAP' && (
-            <Field label="Angka pembagi tetap">
-              <Input type="number" min={1} max={31} value={f.divisor} onChange={(e) => setF({ ...f, divisor: num(e.target.value) || 1 })} />
-            </Field>
-          )}
-          <p className="text-xs text-slate-500">Upah per hari dipakai sebagai dasar potongan mangkir & terlambat (lihat kartu Potongan mangkir).</p>
-        </div>
-      </Card>
-
-      <Card title="Potongan mangkir (Alfa)" subtitle="No work no pay — PKWT Pasal 8. Bisa dimatikan sementara.">
-        <div className="space-y-3">
-          {check('Potong upah untuk hari mangkir', f.mangkirDeduction.enabled, (b) => setF({ ...f, mangkirDeduction: { ...f.mangkirDeduction, enabled: b } }))}
-          <Field label="Potongan per hari mangkir">
-            <Select
-              value={f.mangkirDeduction.mode}
-              disabled={!f.mangkirDeduction.enabled}
-              onChange={(e) => setF({ ...f, mangkirDeduction: { ...f.mangkirDeduction, mode: e.target.value as Settings['mangkirDeduction']['mode'] } })}
-            >
-              <option value="UPAH_HARIAN">Sama dengan upah per hari</option>
-              <option value="NOMINAL">Nominal tetap (atur sendiri)</option>
-            </Select>
-          </Field>
-          {f.mangkirDeduction.mode === 'NOMINAL' &&
-            money('Potongan per hari mangkir (Rp)', f.mangkirDeduction.amount, (n) => setF({ ...f, mangkirDeduction: { ...f.mangkirDeduction, amount: n } }))}
-          <p className="text-sm text-slate-600">
-            {!f.mangkirDeduction.enabled
-              ? 'Mati: hari mangkir tetap tercatat, tetapi gaji tidak dipotong.'
-              : `Contoh Petugas Alfa 2 hari → dipotong 2 × ${rp(f.mangkirDeduction.mode === 'NOMINAL' ? f.mangkirDeduction.amount : daily)} = ${rp(2 * (f.mangkirDeduction.mode === 'NOMINAL' ? f.mangkirDeduction.amount : daily))}.`}
-          </p>
+          {check('Izin / sakit / cuti yang disetujui tetap dibayar', f.paidLeave, (b) => setF({ ...f, paidLeave: b }))}
+          <div className="rounded-lg bg-slate-50 p-3 text-sm text-slate-700">
+            <p className="font-medium">Contoh Petugas:</p>
+            <ul className="mt-1 list-disc space-y-0.5 pl-5">
+              <li>Hadir penuh tanpa Alfa (25, 26, atau 27 hari kerja) → {rp(f.defaultWageKaryawan)}</li>
+              <li>Masuk 24 hari → 24 × {rp(daily)} = {rp(Math.min(f.defaultWageKaryawan, 24 * daily))}</li>
+              <li>Masuk 20 hari → 20 × {rp(daily)} = {rp(Math.min(f.defaultWageKaryawan, 20 * daily))}</li>
+            </ul>
+            <p className="mt-1 text-xs text-slate-500">Hari mangkir (Alfa) tidak dibayar — PKWT Pasal 8 (no work no pay).</p>
+          </div>
         </div>
       </Card>
 
