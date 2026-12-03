@@ -2,7 +2,7 @@ import { Router } from 'express';
 import { z } from 'zod';
 import { currentUser, requireRole } from '../middleware/auth';
 import { Op } from 'sequelize';
-import { ATTENDEE_ROLES, EmployeeBank, EmployeeSchedule, EmployeeWage, Holiday, PayrollPublication, User } from '../models';
+import { ATTENDEE_ROLES, EmployeeBank, EmployeeSchedule, EmployeeWage, Holiday, PayrollPublication, sequelize, User } from '../models';
 import { getDisciplineSettings } from '../services/discipline';
 import { computePayroll, getPayrollSettings, PayrollSettings, savePayrollSettings } from '../services/payroll';
 import { PayrollMeta, sendCertificatePdf, sendPayrollPdf } from '../services/payrollPdf';
@@ -13,7 +13,7 @@ import { getTestAccountIds } from '../services/testAccounts';
 import { buildRecap } from '../services/recapService';
 import { loadShifts } from '../services/shiftService';
 import { ah, HttpError } from '../utils/http';
-import { DATE_RE, eachDate, MONTH_RE, monthRange, witNow } from '../utils/time';
+import { addDays, DATE_RE, eachDate, MONTH_RE, monthRange, witNow } from '../utils/time';
 
 /** Rekap upah berdasarkan kehadiran — khusus Super Admin. */
 const router = Router();
@@ -50,9 +50,19 @@ async function periodData(p: Period) {
   const holiday = new Set(holidays.map((h) => h.date));
   const scheduled = new Map<number, number>();
   for (const x of sched) if (!holiday.has(x.date)) scheduled.set(x.userId, (scheduled.get(x.userId) ?? 0) + 1);
+  // Bertugas sepanjang periode = punya roster (shift atau Off) di minggu pertama dan minggu terakhir periode
+  // (sampai hari ini bila periode masih berjalan). Selain itu dianggap baru masuk / keluar di tengah periode.
+  const span = await EmployeeSchedule.findAll({
+    where: { date: { [Op.between]: [from, to] } },
+    attributes: ['userId', [sequelize.fn('MIN', sequelize.col('date')), 'first'], [sequelize.fn('MAX', sequelize.col('date')), 'last']],
+    group: ['userId'],
+    raw: true,
+  }) as unknown as { userId: number; first: string; last: string }[];
+  const endCheck = until < to ? until : to;
+  const fullPeriodOf = new Map(span.map((x) => [x.userId, String(x.first).slice(0, 10) <= addDays(from, 6) && String(x.last).slice(0, 10) >= addDays(endCheck, -6)]));
   const inputs = recap
     .filter((r) => active.has(r.user.id) || r.summary.hariKerja > 0)
-    .map((r) => ({ user: { id: r.user.id, fullName: r.user.fullName, nik: r.user.nik, role: r.user.role }, baseWage: wageOf.get(r.user.id) ?? defaultWage(r.user.role, s), summary: r.summary, days: r.days, scheduledDays: scheduled.get(r.user.id) ?? 0 }));
+    .map((r) => ({ user: { id: r.user.id, fullName: r.user.fullName, nik: r.user.nik, role: r.user.role }, baseWage: wageOf.get(r.user.id) ?? defaultWage(r.user.role, s), summary: r.summary, days: r.days, scheduledDays: scheduled.get(r.user.id) ?? 0, fullPeriod: fullPeriodOf.get(r.user.id) ?? false }));
   const banks = new Map((await EmployeeBank.findAll()).map((b) => [b.userId, b]));
   const rows = computePayroll(inputs, s, new Map([...shifts.values()].map((sh) => [sh.id, sh.startTime]))).map((r) => ({
     ...r,
@@ -303,8 +313,6 @@ router.put(
     const body: PayrollSettings = z
       .object({
         dailyDivisor: z.number().int().min(1).max(31),
-        paidLeave: z.boolean(),
-        fullMonthMinDays: z.number().int().min(1).max(31),
         defaultWageKaryawan: money,
         defaultWageKoordinator: money,
         lateDeduction: z.object({ enabled: z.boolean(), perCount: z.number().int().min(1).max(31), days: z.number().int().min(1).max(5) }),

@@ -82,12 +82,12 @@ export function sendPayrollPdf(res: Response, rows: PayRow[], m: PayrollMeta, fi
   doc.end();
 }
 
-/** Upah dari kehadiran (slip lama sebelum aturan harian: upah pokok − potongan mangkir). */
+/** Upah dari kehadiran (slip lama sebelum aturan harian: upah pokok - potongan mangkir). */
 export const earnedOf = (r: PayRow) => r.earned ?? r.baseWage - (r.deductMangkir ?? 0);
 
 /** Keterangan aturan upah. */
 function basisText(s: PayrollMeta['settings']) {
-  return `Upah per hari = upah bulanan ÷ ${s.dailyDivisor ?? 26}; dibayar = hari masuk × upah per hari, hadir penuh = upah bulanan penuh`;
+  return `Upah per hari = upah bulanan ÷ ${s.dailyDivisor ?? 26}; masuk semua = upah bulanan penuh, setiap hari tidak masuk dipotong 1 × upah per hari`;
 }
 
 function rekapPage(doc: PDFKit.PDFDocument, rows: PayRow[], m: PayrollMeta) {
@@ -191,15 +191,15 @@ function rekapPage(doc: PDFKit.PDFDocument, rows: PayRow[], m: PayrollMeta) {
   y += 8;
   const s = m.settings;
   const notes = [
-    `Upah dibayar = hari dibayar × upah per hari (upah bulanan ÷ ${s.dailyDivisor ?? 26}), paling banyak upah bulanan. Tanda * = hadir penuh tanpa Alfa, dibayar upah bulanan penuh. Hari mangkir tidak dibayar (PKWT Pasal 8).`,
-    s.paidLeave === false ? 'Izin/sakit/cuti tidak dibayar.' : 'Izin/sakit/cuti yang disetujui tetap dibayar seperti hari masuk.',
+    `Upah dibayar = upah bulanan - hari tidak masuk × upah per hari (upah bulanan ÷ ${s.dailyDivisor ?? 26}). Tanda * = masuk semua hari kerja, dibayar upah bulanan penuh berapa pun jumlah hari kerjanya.`,
+    'Hari tidak masuk = Alfa + izin + sakit + cuti; hanya hari masuk yang dibayar (PKWT Pasal 8). Petugas yang baru masuk / keluar di tengah periode dibayar hari masuk × upah per hari.',
     s.lateDeduction.enabled
       ? `Potongan terlambat DIBERLAKUKAN: ${lateRuleText(s)}.`
       : `Potongan terlambat TIDAK DIBERLAKUKAN. Angka dalam kurung adalah simulasi bila aturan (${lateRuleText(s)}) diberlakukan; tidak mengurangi upah.`,
     `Absen sekali (Masuk tanpa Pulang): ${absenSekaliRuleText(s)}.`,
     `Bonus: kehadiran sempurna ${s.perfectBonus.enabled ? rupiah(s.perfectBonus.amount) : 'tidak aktif'}; Petugas Terbaik ${s.bestEmployee.enabled ? s.bestEmployee.amounts.slice(0, s.bestEmployee.count).map((a, i) => `peringkat ${i + 1} ${rupiah(a)}`).join(', ') : 'tidak aktif'}.`,
     ...(s.bpjs?.enabled
-      ? [`Gaji bersih = upah setelah potongan kehadiran + bonus − BPJS bagian pekerja (Kesehatan ${s.bpjs.employee.kesehatan}%, JHT ${s.bpjs.employee.jht}%, JP ${s.bpjs.employee.jp}% dari upah pokok) − PPh 21 (0% s.d. bruto Rp 5.400.000).`]
+      ? [`Gaji bersih = upah setelah potongan kehadiran + bonus - BPJS bagian pekerja (Kesehatan ${s.bpjs.employee.kesehatan}%, JHT ${s.bpjs.employee.jht}%, JP ${s.bpjs.employee.jp}% dari upah pokok) - PPh 21 (0% s.d. bruto Rp 5.400.000).`]
       : []),
   ];
   doc.font('Helvetica').fontSize(8).fillColor(MUTED);
@@ -284,14 +284,20 @@ function slipPage(doc: PDFKit.PDFDocument, r: PayRow, m: PayrollMeta, linked: bo
   const lines: [string, string, string][] = [
     [
       'Upah dari kehadiran',
-      r.fullMonth
-        ? `Hadir penuh (${r.scheduledDays} hari kerja, tanpa Alfa) → upah bulanan penuh`
-        : r.paidDays !== undefined
-          ? `${r.paidDays} hari dibayar × ${rupiah(r.dailyWage)}${r.paidDays * r.dailyWage > r.baseWage ? ' (maks. upah bulanan)' : ''}`
-          : `Upah pokok − potongan mangkir`,
+      r.absentDays === undefined
+        ? 'Upah pokok - potongan mangkir'
+        : r.fullMonth
+          ? `Masuk semua hari kerja (${r.scheduledDays} hari) → upah bulanan penuh`
+          : r.fullPeriod
+            ? `${rupiah(r.baseWage)} - ${r.absentDays} hari tidak masuk × ${rupiah(r.dailyWage)}`
+            : `${r.paidDays} hari masuk × ${rupiah(r.dailyWage)} (bertugas sebagian periode)`,
       rupiah(earnedOf(r)),
     ],
-    ['Hari mangkir (Alfa)', r.alfa ? `${r.alfa} hari tidak dibayar (PKWT Pasal 8)` : 'Tidak ada', '—'],
+    [
+      'Hari tidak masuk',
+      r.absentDays ? `${r.absentDays} hari (Alfa ${r.alfa}, izin ${r.leave.izin}, sakit ${r.leave.sakit}, cuti ${r.leave.cuti}) tidak dibayar` : 'Tidak ada',
+      '—',
+    ],
     [
       'Potongan terlambat',
       s.lateDeduction.enabled

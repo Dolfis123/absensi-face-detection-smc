@@ -65,8 +65,8 @@ function columns(m: PayrollMeta) {
 
 const notes = (m: PayrollMeta, rows: PayListRow[]) => {
   const out = [
-    `Upah dibayar = hari dibayar × upah per hari (upah bulanan ÷ ${m.settings.dailyDivisor ?? 26}), paling banyak upah bulanan. Hadir penuh tanpa Alfa = upah bulanan penuh. Hari mangkir (Alfa) tidak dibayar, sesuai PKWT Pasal 8 (no work no pay).`,
-    m.settings.paidLeave === false ? 'Hari dibayar = hari masuk saja (izin/sakit/cuti tidak dibayar).' : 'Hari dibayar = hari masuk + izin/sakit/cuti yang disetujui.',
+    `Upah dibayar = upah bulanan - hari tidak masuk × upah per hari (upah bulanan ÷ ${m.settings.dailyDivisor ?? 26}). Masuk semua hari kerja = upah bulanan penuh, berapa pun jumlah hari kerjanya.`,
+    'Hari tidak masuk = Alfa + izin + sakit + cuti (tidak dibayar, PKWT Pasal 8). Petugas yang baru masuk / keluar di tengah periode dibayar hari masuk × upah per hari.',
   ];
   if (m.settings.lateDeduction.enabled) out.push('Potongan lain mencakup potongan terlambat.');
   if (m.settings.absenSekaliDeduction && m.settings.absenSekaliDeduction.mode !== 'NONE') {
@@ -117,8 +117,8 @@ export function sendPayListPdf(res: Response, rows: PayListRow[], m: PayrollMeta
       0,
       { key: 'workDays', label: 'Hari Kerja', w: 34, align: 'center' },
       { key: 'hadir', label: 'Hari Masuk', w: 34, align: 'center' },
-      { key: 'paid', label: 'Hari Dibayar', w: 36, align: 'center' },
-      { key: 'alfa', label: 'Hari Mangkir', w: 36, align: 'center' },
+      { key: 'paid', label: 'Tidak Masuk', w: 36, align: 'center' },
+      { key: 'alfa', label: 'Alfa', w: 30, align: 'center' },
       { key: 'perDay', label: 'Upah / Hari', w: 50, align: 'right' },
     );
   } else {
@@ -198,7 +198,7 @@ export function sendPayListPdf(res: Response, rows: PayListRow[], m: PayrollMeta
                 : c.key === 'hadir'
                   ? String(r.present)
                 : c.key === 'paid'
-                  ? String(r.paidDays ?? r.present)
+                  ? String(r.absentDays ?? r.alfa)
                 : c.key === 'perDay'
                   ? num(r.dailyWage)
                   : c.key === 'alfa'
@@ -269,8 +269,8 @@ export async function sendPayListXlsx(res: Response, rows: PayListRow[], m: Payr
     { key: 'pos', label: 'Jabatan', width: 18 },
     { key: 'workDays', label: 'Hari Kerja', width: 9 },
     { key: 'hadir', label: 'Hari Masuk', width: 9 },
-    { key: 'paid', label: 'Hari Dibayar', width: 9 },
-    { key: 'alfa', label: 'Hari Mangkir', width: 9 },
+    { key: 'paid', label: 'Tidak Masuk', width: 9 },
+    { key: 'alfa', label: 'Alfa', width: 7 },
     { key: 'perDay', label: 'Upah / Hari', width: 13, money: true },
     { key: 'base', label: 'Upah Dibayar', width: 14, group: 'P', money: true },
     { key: 'bonus', label: 'Insentif / Bonus', width: 13, group: 'P', money: true },
@@ -338,7 +338,7 @@ export async function sendPayListXlsx(res: Response, rows: PayListRow[], m: Payr
         case 'name': return r.user.fullName;
         case 'pos': return position(r, m);
         case 'perDay': return r.dailyWage;
-        case 'paid': return r.paidDays ?? r.present;
+        case 'paid': return r.absentDays ?? r.alfa;
         case 'alfa': return r.alfa;
         case 'workDays': return r.scheduledDays ?? r.workDays;
         case 'hadir': return r.present;

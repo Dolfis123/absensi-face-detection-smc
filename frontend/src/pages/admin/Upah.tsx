@@ -8,8 +8,6 @@ import { Tabs } from '../parkir/shared';
 
 interface Settings {
   dailyDivisor: number;
-  paidLeave: boolean;
-  fullMonthMinDays: number;
   defaultWageKaryawan: number;
   defaultWageKoordinator: number;
   lateDeduction: { enabled: boolean; perCount: number; days: number };
@@ -29,6 +27,8 @@ interface PayRow {
   dailyWage: number;
   divisor: number;
   paidDays: number;
+  absentDays: number;
+  fullPeriod: boolean;
   fullMonth: boolean;
   earned: number;
   scheduledDays: number;
@@ -97,7 +97,7 @@ export default function Upah() {
   const [tab, setTab] = useState<'rekap' | 'upah' | 'pengaturan'>('rekap');
   return (
     <>
-      <PageHeader title="Rekap Upah Kehadiran" subtitle="Upah = hari masuk × upah per hari (hadir penuh = upah sebulan penuh) — khusus Super Admin" />
+      <PageHeader title="Rekap Upah Kehadiran" subtitle="Masuk semua = upah sebulan penuh; tidak masuk dipotong upah per hari — khusus Super Admin" />
       <Tabs
         tabs={[
           { key: 'rekap', label: 'Rekap Bulanan' },
@@ -186,7 +186,7 @@ function Rekap() {
             Daftar Gaji (Excel)
           </Button>
           <p className="text-xs text-slate-500 sm:ml-auto sm:max-w-xs">
-            Upah = hari masuk × upah per hari (paling banyak upah sebulan). Hadir penuh tanpa Alfa = upah sebulan penuh, baik 25, 26, atau 27 hari kerja.
+            Masuk semua hari kerja = upah sebulan penuh (berapa pun jumlah hari kerjanya). Setiap hari tidak masuk (Alfa, izin, sakit, cuti) dipotong 1 × upah per hari.
           </p>
         </div>
       </Card>
@@ -222,7 +222,7 @@ function Rekap() {
           )}
           <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
             <StatCard label="Total upah dari kehadiran" value={<span className="text-xl">{rp(sum((r) => r.earned ?? r.baseWage))}</span>} icon="users" sub={`${rows.length} karyawan · ${rows.filter((r) => r.fullMonth).length} hadir penuh`} />
-            <StatCard label="Hari mangkir" value={<span className="text-xl">{sum((r) => r.alfa)} hari</span>} icon="userX" tone="rose" sub={sum((r) => r.totalDeduction) ? `Potongan lain ${rp(sum((r) => r.totalDeduction))}` : 'Hari mangkir tidak dibayar'} />
+            <StatCard label="Hari mangkir" value={<span className="text-xl">{sum((r) => r.alfa)} hari</span>} icon="userX" tone="rose" sub={`${sum((r) => r.absentDays ?? 0)} hari tidak masuk (Alfa/izin/sakit/cuti)`} />
             <StatCard label="Total bonus" value={<span className="text-xl">{rp(sum((r) => r.totalBonus))}</span>} icon="sparkles" tone="violet" sub={`${rows.filter((r) => r.perfect).length} hadir sempurna`} />
             <StatCard
               label="Total gaji bersih"
@@ -301,7 +301,6 @@ function Rekap() {
                       <Td className="text-center">{r.scheduledDays ?? r.workDays}</Td>
                       <Td className="text-center">
                         <span className="font-semibold">{r.present}</span>
-                        {r.paidDays !== r.present && <div className="whitespace-nowrap text-xs text-slate-500">dibayar {r.paidDays} hari</div>}
                         {r.absenSekali > 0 && (
                           <div className={`whitespace-nowrap text-xs ${r.deductAbsenSekali ? 'text-rose-700' : 'text-amber-700'}`}>
                             absen sekali {r.absenSekali}×{r.deductAbsenSekali ? ` · -${rp(r.deductAbsenSekali)}` : ''}
@@ -310,7 +309,6 @@ function Rekap() {
                       </Td>
                       <Td className="text-center">
                         <span className={r.alfa > 0 ? 'font-semibold text-rose-700' : ''}>{r.alfa} hari</span>
-                        {r.alfa > 0 && <div className="whitespace-nowrap text-xs text-slate-500">tidak dibayar</div>}
                       </Td>
                       <Td className="text-center text-sm">
                         {r.leave.izin}/{r.leave.sakit}/{r.leave.cuti}
@@ -319,9 +317,13 @@ function Rekap() {
                         <span className="font-semibold">{rp(r.earned)}</span>
                         <div className="text-xs text-slate-500">
                           {r.fullMonth ? (
-                            <span className="text-emerald-700">Hadir penuh ✓</span>
+                            <span className="text-emerald-700">Masuk semua ✓</span>
+                          ) : r.fullPeriod ? (
+                            <span className="text-rose-700">
+                              −{r.absentDays} hari × {rp(r.dailyWage)}
+                            </span>
                           ) : (
-                            `${r.paidDays} × ${rp(r.dailyWage)}${r.paidDays * r.dailyWage > r.baseWage ? ' (maks.)' : ''}`
+                            `${r.paidDays} hari masuk × ${rp(r.dailyWage)}`
                           )}
                         </div>
                       </Td>
@@ -522,22 +524,22 @@ function Pengaturan() {
   const daily = Math.round(f.defaultWageKaryawan / (f.dailyDivisor || 26));
   return (
     <div className="grid gap-4 lg:grid-cols-2">
-      <Card title="Upah per hari" subtitle="Upah = hari masuk × upah per hari. Hadir penuh = upah sebulan penuh.">
+      <Card title="Upah per hari" subtitle="Masuk = dibayar upah per hari. Tidak masuk = dipotong upah per hari. Masuk semua = upah sebulan penuh.">
         <div className="space-y-3">
           {money('Upah sebulan Petugas Parkir', f.defaultWageKaryawan, (n) => setF({ ...f, defaultWageKaryawan: n }))}
           {money('Upah sebulan Koordinator', f.defaultWageKoordinator, (n) => setF({ ...f, defaultWageKoordinator: n }))}
           <Field label="Dibagi (hari kerja patokan sebulan)" hint={`Upah per hari Petugas = ${rp(f.defaultWageKaryawan)} ÷ ${f.dailyDivisor || 26} = ${rp(daily)}`}>
             <Input type="number" min={1} max={31} value={f.dailyDivisor} onChange={(e) => setF({ ...f, dailyDivisor: num(e.target.value) || 26 })} className="!w-28" />
           </Field>
-          {check('Izin / sakit / cuti yang disetujui tetap dibayar', f.paidLeave, (b) => setF({ ...f, paidLeave: b }))}
           <div className="rounded-lg bg-slate-50 p-3 text-sm text-slate-700">
             <p className="font-medium">Contoh Petugas:</p>
             <ul className="mt-1 list-disc space-y-0.5 pl-5">
-              <li>Hadir penuh tanpa Alfa (25, 26, atau 27 hari kerja) → {rp(f.defaultWageKaryawan)}</li>
-              <li>Masuk 24 hari → 24 × {rp(daily)} = {rp(Math.min(f.defaultWageKaryawan, 24 * daily))}</li>
-              <li>Masuk 20 hari → 20 × {rp(daily)} = {rp(Math.min(f.defaultWageKaryawan, 20 * daily))}</li>
+              <li>Masuk semua hari kerja (25, 26, 27 … 30 hari) → {rp(f.defaultWageKaryawan)}</li>
+              <li>Tidak masuk 1 hari → {rp(f.defaultWageKaryawan)} − {rp(daily)} = {rp(f.defaultWageKaryawan - daily)}</li>
+              <li>Tidak masuk 3 hari → {rp(f.defaultWageKaryawan)} − 3 × {rp(daily)} = {rp(f.defaultWageKaryawan - 3 * daily)}</li>
+              <li>Baru masuk di tengah periode, masuk 10 hari → 10 × {rp(daily)} = {rp(10 * daily)}</li>
             </ul>
-            <p className="mt-1 text-xs text-slate-500">Hari mangkir (Alfa) tidak dibayar — PKWT Pasal 8 (no work no pay).</p>
+            <p className="mt-1 text-xs text-slate-500">Tidak masuk = Alfa, izin, sakit, atau cuti: tidak dibayar (PKWT Pasal 8, no work no pay).</p>
           </div>
         </div>
       </Card>

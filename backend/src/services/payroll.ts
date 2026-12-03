@@ -3,10 +3,10 @@
  *
  * Aturan upah (kesepakatan manajemen, dijelaskan ke petugas):
  *  - Upah per hari TETAP = upah bulanan ÷ 26 (26 hari kerja, 4 kali Off sebulan), mis. 2.500.000 ÷ 26 = Rp 96.154.
- *  - Upah yang dibayar = jumlah hari dibayar × upah per hari, paling banyak upah bulanan.
- *    Hari dibayar = hari masuk (hadir) + izin/sakit/cuti yang disetujui (bisa diatur).
- *  - Hadir penuh (tanpa Alfa, semua hari kerja terjadwal dibayar) dengan hari kerja ≥ 25 → upah bulanan penuh,
- *    baik bulan itu 25, 26, atau 27 hari kerja. Hari mangkir tidak dibayar (no work no pay, PKWT Pasal 8).
+ *  - Petugas yang bertugas sepanjang periode: masuk semua hari kerja = upah bulanan penuh (berapa pun jumlah
+ *    hari kerjanya: 25, 26, 27, … 30). Setiap hari TIDAK MASUK (Alfa, izin, sakit, cuti) dipotong 1 × upah per hari.
+ *  - Petugas yang hanya bertugas sebagian periode (baru masuk / keluar di tengah periode): hari masuk × upah per hari.
+ *  - Hanya hari masuk yang dibayar (no work no pay, PKWT Pasal 8).
  *  - Potongan lain (terlambat, absen sekali, BPJS) tersedia tetapi mati secara bawaan.
  *  - Bonus kehadiran sempurna & Petugas Terbaik (penambah, nominal diatur Super Admin).
  *  - PPh 21 (TER kategori A): 0% untuk penghasilan bruto sebulan s.d. Rp 5.400.000; di atas itu ditandai untuk HRD.
@@ -32,10 +32,6 @@ export type AbsenSekaliMode = 'NONE' | 'HALF_DAY' | 'NOMINAL' | 'ACCUMULATE';
 export interface PayrollSettings {
   /** Upah per hari = upah bulanan ÷ angka ini (bawaan 26) */
   dailyDivisor: number;
-  /** Izin/sakit/cuti yang disetujui tetap dibayar seperti hari masuk */
-  paidLeave: boolean;
-  /** Hadir penuh dengan hari kerja terjadwal minimal sekian → dibayar upah bulanan penuh */
-  fullMonthMinDays: number;
   defaultWageKaryawan: number;
   defaultWageKoordinator: number;
   lateDeduction: { enabled: boolean; perCount: number; days: number };
@@ -52,8 +48,6 @@ export const PPH21_ZERO_LIMIT = 5_400_000;
 
 export const DEFAULT_PAYROLL: PayrollSettings = {
   dailyDivisor: 26,
-  paidLeave: true,
-  fullMonthMinDays: 25,
   defaultWageKaryawan: 2_500_000,
   defaultWageKoordinator: 4_000_000,
   lateDeduction: { enabled: false, perCount: 5, days: 1 },
@@ -112,6 +106,8 @@ export interface PayInput {
   days: DayRecord[];
   /** Hari kerja terjadwal sepanjang periode menurut roster (tanpa Off & libur) */
   scheduledDays?: number;
+  /** Roster mencakup awal s.d. akhir periode (bukan karyawan baru / keluar di tengah periode) */
+  fullPeriod?: boolean;
 }
 
 const toMin = (t: string) => Number(t.slice(0, 2)) * 60 + Number(t.slice(3, 5));
@@ -122,11 +118,15 @@ export interface PayRow {
   baseWage: number;
   /** Upah per hari = upah bulanan ÷ pembagi tetap (26) */
   dailyWage: number;
-  /** Hari dibayar = hadir + izin/sakit/cuti yang dibayar */
+  /** Hari dibayar = hari masuk (hadir) */
   paidDays: number;
-  /** Hadir penuh → dibayar upah bulanan penuh */
+  /** Hari tidak masuk (Alfa + izin + sakit + cuti) — masing-masing dipotong 1 × upah per hari */
+  absentDays: number;
+  /** Bertugas sepanjang periode → upah bulanan − hari tidak masuk × upah per hari */
+  fullPeriod: boolean;
+  /** Masuk semua hari kerja → upah bulanan penuh */
   fullMonth: boolean;
-  /** Upah dari kehadiran = hari dibayar × upah per hari (maks. upah bulanan), atau penuh bila hadir penuh */
+  /** Upah dari kehadiran */
   earned: number;
   /** Hari kerja terjadwal dalam periode (roster, tanpa Off & libur) */
   scheduledDays: number;
@@ -191,7 +191,7 @@ export function bpjsOf(baseWage: number, b: BpjsSettings) {
 
 /** Hitung rekap upah satu bulan dari data kehadiran. Fungsi murni (tanpa database). */
 export function computePayroll(inputs: PayInput[], s: PayrollSettings, shiftStart: Map<number, string> = new Map()): PayRow[] {
-  const rows: PayRow[] = inputs.map(({ user, baseWage, summary, days, scheduledDays }) => {
+  const rows: PayRow[] = inputs.map(({ user, baseWage, summary, days, scheduledDays, fullPeriod: fp }) => {
     const early = days
       .filter((d) => d.slots.MASUK && d.shiftId !== null && shiftStart.has(d.shiftId))
       .map((d) => toMin(shiftStart.get(d.shiftId!)!) - toMin(d.slots.MASUK!.time));
@@ -205,10 +205,13 @@ export function computePayroll(inputs: PayInput[], s: PayrollSettings, shiftStar
     const alfaDates = days.filter((d) => d.status === 'ALFA').map((d) => d.date);
     const absenSekaliDates = days.filter((d) => d.status === 'ABSEN_SEKALI').map((d) => d.date);
     const lateUnits = s.lateDeduction.perCount > 0 ? Math.floor(lateDates.length / s.lateDeduction.perCount) * s.lateDeduction.days : 0;
-    // Upah dari kehadiran: hari dibayar × upah per hari; hadir penuh sebulan → upah bulanan penuh
-    const paidDays = summary.hadir + (s.paidLeave ? leaveDays : 0);
-    const fullMonth = sched >= s.fullMonthMinDays && alfaDates.length === 0 && paidDays >= sched;
-    const earned = fullMonth ? baseWage : Math.min(baseWage, paidDays * dailyWage);
+    // Hanya hari masuk yang dibayar. Bertugas sepanjang periode: upah bulanan − hari tidak masuk × upah per hari
+    // (masuk semua = upah bulanan penuh, berapa pun jumlah hari kerjanya). Sebagian periode: hari masuk × upah per hari.
+    const paidDays = summary.hadir;
+    const absentDays = alfaDates.length + leaveDays;
+    const fullPeriod = fp ?? true;
+    const earned = fullPeriod ? Math.max(0, baseWage - absentDays * dailyWage) : Math.min(baseWage, paidDays * dailyWage);
+    const fullMonth = fullPeriod && absentDays === 0 && paidDays > 0;
     const perDays = (n: number) => Math.round(n * dailyWage);
     const lateSimulated = perDays(lateUnits);
     const deductLate = s.lateDeduction.enabled ? lateSimulated : 0;
@@ -228,6 +231,8 @@ export function computePayroll(inputs: PayInput[], s: PayrollSettings, shiftStar
       baseWage,
       dailyWage,
       paidDays,
+      absentDays,
+      fullPeriod,
       fullMonth,
       earned,
       scheduledDays: sched,
