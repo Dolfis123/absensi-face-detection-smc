@@ -192,7 +192,7 @@ function rekapPage(doc: PDFKit.PDFDocument, rows: PayRow[], m: PayrollMeta) {
   const s = m.settings;
   const notes = [
     `Upah dibayar = upah bulanan - hari tidak masuk × upah per hari (upah bulanan ÷ ${s.dailyDivisor ?? 26}). Tanda * = masuk semua hari kerja, dibayar upah bulanan penuh berapa pun jumlah hari kerjanya.`,
-    `Shift tambahan (dobel / dipanggil masuk saat Off, dicatat Koordinator): + ${s.extraShift?.multiplier ?? 1} × upah per hari setiap shift tambahan${s.extraShift && !s.extraShift.enabled ? ' — TIDAK DIBERLAKUKAN' : ''}.`,
+    `Shift tambahan (dicatat Koordinator): lanjut satu shift penuh / dipanggil saat Off + ${rupiah(s.extraShift?.fullAmount ?? 96_154)}; lanjut sebagian shift (jamnya bertabrakan dengan shift sendiri) + ${rupiah(s.extraShift?.partialAmount ?? 50_000)}${s.extraShift && !s.extraShift.enabled ? ' (TIDAK DIBERLAKUKAN)' : ''}.`,
     'Hari tidak masuk = Alfa + izin + sakit + cuti; hanya hari masuk yang dibayar (PKWT Pasal 8). Periode kurang dari sebulan, atau petugas baru masuk / keluar di tengah periode: hari masuk × upah per hari.',
     s.lateDeduction.enabled
       ? `Potongan terlambat DIBERLAKUKAN: ${lateRuleText(s)}.`
@@ -302,7 +302,13 @@ function slipPage(doc: PDFKit.PDFDocument, r: PayRow, m: PayrollMeta, linked: bo
     [
       'Shift tambahan',
       r.extraShifts
-        ? `${r.extraShifts} × ${rupiah(r.dailyWage)} (${r.extraShiftDates.map((d) => `${shortDate(d)}${r.extraOffDates?.includes(d) ? ' saat Off' : ' dobel'}`).join(', ')})`
+        ? r.extraShiftDates
+            .map((d) =>
+              r.extraPartialDates?.includes(d)
+                ? `${shortDate(d)} lanjut sebagian ${rupiah(m.settings.extraShift?.partialAmount ?? 50_000)}`
+                : `${shortDate(d)} ${r.extraOffDates?.includes(d) ? 'saat Off' : 'dobel'} ${rupiah(m.settings.extraShift?.fullAmount ?? Math.round(r.dailyWage * (m.settings.extraShift?.multiplier ?? 1)))}`,
+            )
+            .join(', ')
         : 'Tidak ada',
       r.extraShiftPay ? `+ ${rupiah(r.extraShiftPay)}` : '—',
     ],

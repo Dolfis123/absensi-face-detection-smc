@@ -45,7 +45,7 @@ interface Move {
 type Kind = 'DOBEL' | 'OFF' | 'PINDAH';
 
 /**
- * Shift tambahan, dibayar tambahan 1 × upah per hari di rekap upah:
+ * Shift tambahan, dibayar tambahan sesuai nominal di Pengaturan Upah (penuh / sebagian):
  *  - Dobel: sudah bertugas di shiftnya lalu lanjut di shift lain (mis. menggantikan rekan yang Alfa).
  *  - Dipanggil saat Off: sedang jadwal Off tetapi dipanggil masuk di suatu shift.
  * Plus "Pindah shift hari ini": petugas yang belum absen dipindah ke shift lain (roster hari ini diubah,
@@ -87,6 +87,12 @@ export default function ShiftTambahan() {
   // Pindah: petugas yang terjadwal di suatu shift hari ini tetapi belum absen masuk
   const people = kind === 'DOBEL' ? opts.data?.workers : kind === 'OFF' ? opts.data?.offs : opts.data?.absent;
   const worker = people?.find((w) => String(w.userId) === userId);
+  // Dobel yang jamnya bertabrakan dengan shift sendiri = lanjut sebagian shift (dibayar nominal tetap, mis. Rp 50.000)
+  const toMin = (t: string) => Number(t.slice(0, 2)) * 60 + Number(t.slice(3, 5));
+  const own = opts.data?.shifts.find((s) => s.id === worker?.shiftId);
+  const tgt = opts.data?.shifts.find((s) => String(s.id) === shiftId);
+  const partial = kind === 'DOBEL' && !!own && !!tgt && Math.min(toMin(own.endTime), toMin(tgt.endTime)) - Math.max(toMin(own.startTime), toMin(tgt.startTime)) > 0;
+  const extraHours = own && tgt ? Math.max(0, toMin(tgt.endTime) - Math.max(toMin(own.endTime), toMin(tgt.startTime))) / 60 : 0;
   // Shift tambahan tidak boleh sama dengan shift petugas itu sendiri hari itu
   useEffect(() => {
     if (worker && shiftId === String(worker.shiftId)) setShiftId('');
@@ -153,7 +159,7 @@ export default function ShiftTambahan() {
     <>
       <PageHeader
         title="Shift Tambahan & Pindah Shift"
-        subtitle="Dobel / dipanggil saat Off dibayar tambahan 1 × upah per hari. Pindah shift hari ini: petugas absen di shift barunya, dibayar normal."
+        subtitle="Dobel / dipanggil saat Off dibayar tambahan sesuai nominal di Pengaturan Upah. Pindah shift hari ini: petugas absen di shift barunya, dibayar normal."
       />
 
       <div className="grid gap-4 lg:grid-cols-[380px_1fr]">
@@ -252,13 +258,18 @@ export default function ShiftTambahan() {
                       Roster {worker.fullName} hari ini diubah dari {worker.shiftName} ke shift yang dipilih. Ia <b>absen wajah di shift barunya</b> dan dibayar{' '}
                       <b>normal 1 × upah per hari</b> (bukan tambahan).
                     </>
+                  ) : kind === 'DOBEL' && partial ? (
+                    <>
+                      {worker.fullName} hanya <b>lanjut sebagian shift</b> (± {String(extraHours).replace('.', ',')} jam, {own?.name} sampai {own?.endTime} → {tgt?.name} sampai {tgt?.endTime}): dibayar{' '}
+                      <b>tambahan upah lanjut sebagian shift</b> (nominal diatur di Pengaturan Upah, bawaan Rp 50.000).
+                    </>
                   ) : kind === 'DOBEL' ? (
                     <>
-                      {worker.fullName} dibayar <b>2 × upah per hari</b> untuk {fmtDate(date, false)}: {worker.shiftName} + shift tambahan.
+                      {worker.fullName} dibayar untuk {fmtDate(date, false)}: {worker.shiftName} + <b>tambahan upah satu shift penuh</b> (nominal di Pengaturan Upah, bawaan Rp 96.154).
                     </>
                   ) : (
                     <>
-                      {worker.fullName} sedang Off pada {fmtDate(date, false)} dan dipanggil masuk: dibayar <b>tambahan 1 × upah per hari</b>.
+                      {worker.fullName} sedang Off pada {fmtDate(date, false)} dan dipanggil masuk: dibayar <b>tambahan upah satu shift penuh</b> (nominal di Pengaturan Upah, bawaan Rp 96.154).
                     </>
                   )}
                 </Alert>

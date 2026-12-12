@@ -4,7 +4,7 @@ import { currentUser, requireRole } from '../middleware/auth';
 import { Op } from 'sequelize';
 import { ATTENDEE_ROLES, EmployeeBank, EmployeeSchedule, EmployeeWage, ExtraShift, Holiday, PayrollPublication, sequelize, User } from '../models';
 import { getDisciplineSettings } from '../services/discipline';
-import { computePayroll, getPayrollSettings, PayrollSettings, savePayrollSettings } from '../services/payroll';
+import { computePayroll, getPayrollSettings, isPartialExtra, PayrollSettings, savePayrollSettings } from '../services/payroll';
 import { PayrollMeta, sendCertificatePdf, sendPayrollPdf } from '../services/payrollPdf';
 import { sendPayListPdf, sendPayListXlsx } from '../services/payList';
 import { fmtLongDate, fmtMonth } from '../services/pdfReport';
@@ -68,13 +68,24 @@ async function periodData(p: Period) {
   // Shift tambahan (dobel) yang dicatat Koordinator dalam periode
   const extras = new Map<number, string[]>();
   const extraOffs = new Map<number, string[]>();
-  for (const x of await ExtraShift.findAll({ where: { date: { [Op.between]: [from, until] } }, attributes: ['userId', 'date', 'kind'] })) {
-    extras.set(x.userId, [...(extras.get(x.userId) ?? []), x.date]);
-    if (x.kind === 'OFF') extraOffs.set(x.userId, [...(extraOffs.get(x.userId) ?? []), x.date]);
+  const extraPartials = new Map<number, string[]>();
+  const extraRows = await ExtraShift.findAll({ where: { date: { [Op.between]: [from, until] } }, attributes: ['userId', 'date', 'kind', 'shiftId'] });
+  // Shift sendiri hari itu (roster) untuk menentukan lanjut penuh / sebagian
+  const ownSched = extraRows.length
+    ? await EmployeeSchedule.findAll({ where: { [Op.or]: extraRows.map((x) => ({ userId: x.userId, date: x.date })) }, attributes: ['userId', 'date', 'shiftId'] })
+    : [];
+  const ownOf = new Map(ownSched.map((x) => [`${x.userId}|${x.date}`, x.shiftId]));
+  const push = (m: Map<number, string[]>, u: number, d: string) => m.set(u, [...(m.get(u) ?? []), d]);
+  for (const x of extraRows) {
+    push(extras, x.userId, x.date);
+    if (x.kind === 'OFF') push(extraOffs, x.userId, x.date);
+    const own = ownOf.get(`${x.userId}|${x.date}`);
+    const target = shifts.get(x.shiftId);
+    if (x.kind === 'DOBEL' && target && isPartialExtra(own ? shifts.get(own) : undefined, target)) push(extraPartials, x.userId, x.date);
   }
   const inputs = recap
     .filter((r) => active.has(r.user.id) || r.summary.hariKerja > 0)
-    .map((r) => ({ user: { id: r.user.id, fullName: r.user.fullName, nik: r.user.nik, role: r.user.role }, baseWage: wageOf.get(r.user.id) ?? defaultWage(r.user.role, s), summary: r.summary, days: r.days, scheduledDays: scheduled.get(r.user.id) ?? 0, fullPeriod: fullPeriodOf.get(r.user.id) ?? false, extraShiftDates: extras.get(r.user.id) ?? [], extraOffDates: extraOffs.get(r.user.id) ?? [] }));
+    .map((r) => ({ user: { id: r.user.id, fullName: r.user.fullName, nik: r.user.nik, role: r.user.role }, baseWage: wageOf.get(r.user.id) ?? defaultWage(r.user.role, s), summary: r.summary, days: r.days, scheduledDays: scheduled.get(r.user.id) ?? 0, fullPeriod: fullPeriodOf.get(r.user.id) ?? false, extraShiftDates: extras.get(r.user.id) ?? [], extraOffDates: extraOffs.get(r.user.id) ?? [], extraPartialDates: extraPartials.get(r.user.id) ?? [] }));
   const banks = new Map((await EmployeeBank.findAll()).map((b) => [b.userId, b]));
   const rows = computePayroll(inputs, s, new Map([...shifts.values()].map((sh) => [sh.id, sh.startTime]))).map((r) => ({
     ...r,
@@ -325,7 +336,7 @@ router.put(
     const body: PayrollSettings = z
       .object({
         dailyDivisor: z.number().int().min(1).max(31),
-        extraShift: z.object({ enabled: z.boolean(), multiplier: z.number().min(0).max(5) }),
+        extraShift: z.object({ enabled: z.boolean(), fullAmount: z.number().int().min(0).max(10_000_000), partialAmount: z.number().int().min(0).max(10_000_000) }),
         defaultWageKaryawan: money,
         defaultWageKoordinator: money,
         lateDeduction: z.object({ enabled: z.boolean(), perCount: z.number().int().min(1).max(31), days: z.number().int().min(1).max(5) }),

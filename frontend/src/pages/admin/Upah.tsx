@@ -8,7 +8,7 @@ import { Tabs } from '../parkir/shared';
 
 interface Settings {
   dailyDivisor: number;
-  extraShift: { enabled: boolean; multiplier: number };
+  extraShift: { enabled: boolean; fullAmount: number; partialAmount: number };
   defaultWageKaryawan: number;
   defaultWageKoordinator: number;
   lateDeduction: { enabled: boolean; perCount: number; days: number };
@@ -540,12 +540,6 @@ function Pengaturan() {
           <Field label="Dibagi (hari kerja patokan sebulan)" hint={`Upah per hari Petugas = ${rp(f.defaultWageKaryawan)} ÷ ${f.dailyDivisor || 26} = ${rp(daily)}`}>
             <Input type="number" min={1} max={31} value={f.dailyDivisor} onChange={(e) => setF({ ...f, dailyDivisor: num(e.target.value) || 26 })} className="!w-28" />
           </Field>
-          {check('Bayar shift tambahan (dobel)', f.extraShift.enabled, (b) => setF({ ...f, extraShift: { ...f.extraShift, enabled: b } }))}
-          {f.extraShift.enabled && (
-            <Field label="Shift tambahan dibayar (× upah per hari)" hint={`1 shift tambahan = ${rp(Math.round(daily * (f.extraShift.multiplier || 0)))} · dicatat Koordinator di menu Shift Tambahan`}>
-              <Input type="number" step="0.5" min={0} max={5} value={f.extraShift.multiplier} onChange={(e) => setF({ ...f, extraShift: { ...f.extraShift, multiplier: Number(e.target.value) || 0 } })} className="!w-28" />
-            </Field>
-          )}
           <div className="rounded-lg bg-slate-50 p-3 text-sm text-slate-700">
             <p className="font-medium">Contoh Petugas:</p>
             <ul className="mt-1 list-disc space-y-0.5 pl-5">
@@ -556,6 +550,25 @@ function Pengaturan() {
             </ul>
             <p className="mt-1 text-xs text-slate-500">Tidak masuk = Alfa, izin, sakit, atau cuti: tidak dibayar (PKWT Pasal 8, no work no pay).</p>
           </div>
+        </div>
+      </Card>
+
+      <Card title="Upah shift tambahan (dobel)" subtitle="Dicatat Koordinator di menu Tambah / Pindah Shift. Ubah nominalnya di sini bila kebijakan berubah.">
+        <div className="space-y-3">
+          {check('Bayar shift tambahan', f.extraShift.enabled, (b) => setF({ ...f, extraShift: { ...f.extraShift, enabled: b } }))}
+          {money(
+            'Lanjut satu shift penuh / dipanggil saat Off (Rp)',
+            f.extraShift.fullAmount,
+            (n) => setF({ ...f, extraShift: { ...f.extraShift, fullAmount: n } }),
+            `Mis. Shift 1 lanjut Shift 2, atau sedang Off dipanggil masuk = ${rp(f.extraShift.fullAmount)} per shift`,
+          )}
+          {money(
+            'Lanjut sebagian shift (Rp)',
+            f.extraShift.partialAmount,
+            (n) => setF({ ...f, extraShift: { ...f.extraShift, partialAmount: n } }),
+            `Mis. Shift Siang (s.d. 21.00) lanjut Shift 2 (s.d. 22.30) = ${rp(f.extraShift.partialAmount)}`,
+          )}
+          {!f.extraShift.enabled && <p className="text-sm text-slate-600">Mati: shift tambahan tetap tercatat, tetapi tidak dibayar.</p>}
         </div>
       </Card>
 

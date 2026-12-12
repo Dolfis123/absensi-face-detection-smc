@@ -67,7 +67,7 @@ function columns(m: PayrollMeta) {
 const notes = (m: PayrollMeta, rows: PayListRow[]) => {
   const out = [
     `Upah dibayar = upah bulanan - hari tidak masuk × upah per hari (upah bulanan ÷ ${m.settings.dailyDivisor ?? 26}). Masuk semua hari kerja = upah bulanan penuh, berapa pun jumlah hari kerjanya.`,
-    `Shift tambahan (dobel / dipanggil masuk saat Off, dicatat Koordinator) = jumlah shift tambahan × ${m.settings.extraShift?.multiplier ?? 1} × upah per hari.`,
+    `Shift tambahan (dobel / dipanggil masuk saat Off, dicatat Koordinator) = lanjut satu shift penuh / dipanggil saat Off Rp ${(m.settings.extraShift?.fullAmount ?? 96_154).toLocaleString('id-ID')}, lanjut sebagian shift Rp ${(m.settings.extraShift?.partialAmount ?? 50_000).toLocaleString('id-ID')}.`,
     'Hari tidak masuk = Alfa + izin + sakit + cuti (tidak dibayar, PKWT Pasal 8). Periode kurang dari sebulan, atau petugas baru masuk / keluar di tengah periode: hari masuk × upah per hari.',
   ];
   if (m.settings.lateDeduction.enabled) out.push('Potongan lain mencakup potongan terlambat.');
