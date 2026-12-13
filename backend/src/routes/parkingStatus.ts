@@ -13,8 +13,10 @@ import { getTestAccountIds } from '../services/testAccounts';
 import { AppSetting, ParkingStatusReport, User } from '../models';
 import { getOrgSettings } from '../services/organization';
 import { fmtLongDate } from '../services/pdfReport';
+import { sendParkingPdf, sendParkingXlsx } from '../services/parkingExport';
+import { Op } from 'sequelize';
 import { ah, HttpError } from '../utils/http';
-import { DATE_RE, witNow } from '../utils/time';
+import { addDays, DATE_RE, eachDate, witNow } from '../utils/time';
 
 const router = Router();
 
@@ -191,6 +193,36 @@ router.post(
     });
     const reports = await dayReports(now.date);
     res.status(201).json(reports.find((x) => x.id === r.id));
+  }),
+);
+
+/** Ekspor rekap laporan kendaraan (harian / bulanan / rentang tanggal) — Koordinator & Super Admin. */
+async function exportData(q: unknown) {
+  const today = witNow().date;
+  const v = z.object({ from: z.string().regex(DATE_RE).default(today), to: z.string().regex(DATE_RE).default(today) }).parse(q);
+  if (v.to < v.from) throw new HttpError(400, 'Tanggal akhir harus sesudah tanggal awal');
+  if (eachDate(v.from, v.to).length > 93) throw new HttpError(400, 'Rentang paling lama 3 bulan');
+  const list = await ParkingStatusReport.findAll({ where: { date: { [Op.between]: [v.from, v.to] } }, order: [['date', 'ASC'], ['time', 'ASC'], ['id', 'ASC']] });
+  const names = new Map((await User.findAll({ where: { id: [...new Set(list.map((r) => r.createdById))].concat(0) }, attributes: ['id', 'fullName'] })).map((u) => [u.id, u.fullName]));
+  return { ...v, rows: list.map((r) => ({ r, createdBy: names.get(r.createdById) ?? '?' })), org: await getOrgSettings() };
+}
+const exportName = (from: string, to: string) => (from === to ? from : `${from}_sd_${to}`);
+
+router.get(
+  '/export.pdf',
+  requireRole('KOORDINATOR', 'SUPER_ADMIN'),
+  ah(async (req, res) => {
+    const d = await exportData(req.query);
+    sendParkingPdf(res, d.rows, d.org, d.from, d.to, currentUser(req).fullName, `laporan-kendaraan_${exportName(d.from, d.to)}.pdf`);
+  }),
+);
+
+router.get(
+  '/export.xlsx',
+  requireRole('KOORDINATOR', 'SUPER_ADMIN'),
+  ah(async (req, res) => {
+    const d = await exportData(req.query);
+    await sendParkingXlsx(res, d.rows, d.org, d.from, d.to, `laporan-kendaraan_${exportName(d.from, d.to)}.xlsx`);
   }),
 );
 

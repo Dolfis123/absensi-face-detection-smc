@@ -34,12 +34,38 @@ export interface LetterData {
   receivedText?: string | null;
 }
 
+const LETTER_MARGINS = { top: 40, bottom: 40, left: 64, right: 64 };
+
 export function sendDisciplinePdf(res: Response, L: LetterData, s: DisciplineSettings, filename: string) {
-  const M = 64;
-  const doc = new PDFDocument({ size: 'A4', margins: { top: 40, bottom: 40, left: M, right: M }, info: { Title: `${LETTER_TITLE[L.type]} ${L.number}`, Author: s.companyName } });
+  const doc = new PDFDocument({ size: 'A4', margins: LETTER_MARGINS, info: { Title: `${LETTER_TITLE[L.type]} ${L.number}`, Author: s.companyName } });
   res.setHeader('Content-Type', 'application/pdf');
   res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
   doc.pipe(res);
+  drawLetter(doc, L, s);
+  doc.end();
+}
+
+/** Banyak surat dalam satu PDF (untuk dicetak sekaligus); tiap surat mulai di halaman baru. */
+export function sendDisciplineBundlePdf(res: Response, letters: LetterData[], s: DisciplineSettings, filename: string, title: string) {
+  const doc = new PDFDocument({ size: 'A4', margins: LETTER_MARGINS, autoFirstPage: false, info: { Title: title, Author: s.companyName } });
+  res.setHeader('Content-Type', 'application/pdf');
+  res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+  doc.pipe(res);
+  for (const L of letters) {
+    doc.addPage({ size: 'A4', margins: LETTER_MARGINS });
+    doc.outline.addItem(`${L.number} · ${L.employee.fullName}`);
+    drawLetter(doc, L, s);
+  }
+  if (!letters.length) {
+    doc.addPage({ size: 'A4', margins: LETTER_MARGINS });
+    doc.font('Times-Roman').fontSize(12).text('Tidak ada surat pada periode ini.', 64, 80);
+  }
+  doc.end();
+}
+
+/** Gambar satu surat mulai dari halaman yang sedang aktif. */
+function drawLetter(doc: PDFKit.PDFDocument, L: LetterData, s: DisciplineSettings) {
+  const M = 64;
   const W = doc.page.width - M * 2;
   const para = (text: string, opts: PDFKit.Mixins.TextOptions = {}) => {
     doc.font('Times-Roman').fontSize(11).fillColor(INK).text(text, M, doc.y, { width: W, align: 'justify', lineGap: 1.5, ...opts });
@@ -152,8 +178,6 @@ export function sendDisciplinePdf(res: Response, L: LetterData, s: DisciplineSet
     doc.font('Times-Italic').fontSize(8.5).fillColor(MUTED).text(L.receivedText, M, doc.page.height - 30, { width: W, align: 'center', lineBreak: false });
     doc.page.margins.bottom = bottom;
   }
-
-  doc.end();
 }
 
 function dateTable(doc: PDFKit.PDFDocument, M: number, W: number, dates: string[]) {

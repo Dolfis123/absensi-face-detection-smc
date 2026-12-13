@@ -2,9 +2,9 @@ import { FormEvent, useEffect, useState } from 'react';
 import { useLoad } from '../../components/attendance';
 import { useFeedback } from '../../components/feedback';
 import { Alert, Button, Card, cx, Empty, Field, Input, Loading, PageHeader, Textarea } from '../../components/ui';
-import { api, errMsg } from '../../lib/api';
+import { api, downloadFile, errMsg } from '../../lib/api';
 import { useAuth } from '../../lib/auth';
-import { fmtDate, todayWIT } from '../../lib/format';
+import { addDays, fmtDate, todayWIT } from '../../lib/format';
 
 interface Report {
   id: number;
@@ -218,6 +218,7 @@ export default function LaporanKendaraan() {
         )}
       </Card>
 
+      {canManage && <ExportCard />}
       {canManage && <DelegatesCard />}
       {isAdmin && <CapacityCard value={cap} onSaved={reload} />}
     </>
@@ -225,6 +226,65 @@ export default function LaporanKendaraan() {
 }
 
 /** Karyawan yang boleh membuat laporan saat Koordinator Off (Koordinator & Super Admin yang memilih). */
+/** Unduh rekap laporan kendaraan (harian / bulanan / rentang tanggal) ke PDF & Excel. */
+function ExportCard() {
+  const { toast } = useFeedback();
+  const today = todayWIT();
+  const [from, setFrom] = useState(`${today.slice(0, 7)}-01`);
+  const [to, setTo] = useState(today);
+  const [busy, setBusy] = useState<string | null>(null);
+  const name = from === to ? from : `${from}_sd_${to}`;
+  async function dl(ext: 'pdf' | 'xlsx') {
+    if (to < from) return toast('Tanggal akhir harus sesudah tanggal awal', 'error');
+    setBusy(ext);
+    try {
+      await downloadFile(`/parking-status/export.${ext}?from=${from}&to=${to}`, `laporan-kendaraan_${name}.${ext}`);
+    } catch (e) {
+      toast(errMsg(e), 'error');
+    } finally {
+      setBusy(null);
+    }
+  }
+  const quick = (label: string, f: string, t: string) => (
+    <button
+      type="button"
+      onClick={() => {
+        setFrom(f);
+        setTo(t);
+      }}
+      className={cx('rounded-full border px-3 py-1 text-xs', from === f && to === t ? 'border-brand-500 bg-brand-50 text-brand-700' : 'border-slate-200 text-slate-600 hover:bg-slate-50')}
+    >
+      {label}
+    </button>
+  );
+  const monthStart = `${today.slice(0, 7)}-01`;
+  const prevMonthEnd = addDays(monthStart, -1);
+  return (
+    <Card className="mt-4" title="Unduh rekap laporan kendaraan" subtitle="Ringkasan per hari (puncak keterisian, total masuk/keluar) dan rincian semua laporan — untuk laporan harian atau bulanan">
+      <div className="flex flex-wrap gap-2">
+        {quick('Hari ini', today, today)}
+        {quick('Kemarin', addDays(today, -1), addDays(today, -1))}
+        {quick('Bulan ini', monthStart, today)}
+        {quick('Bulan lalu', `${prevMonthEnd.slice(0, 7)}-01`, prevMonthEnd)}
+      </div>
+      <div className="mt-3 flex flex-wrap items-end gap-3">
+        <Field label="Dari tanggal">
+          <Input type="date" value={from} max={today} onChange={(e) => e.target.value && setFrom(e.target.value)} />
+        </Field>
+        <Field label="Sampai tanggal">
+          <Input type="date" value={to} max={today} min={from} onChange={(e) => e.target.value && setTo(e.target.value)} />
+        </Field>
+        <Button icon="download" loading={busy === 'pdf'} onClick={() => dl('pdf')}>
+          Unduh PDF
+        </Button>
+        <Button variant="secondary" icon="download" loading={busy === 'xlsx'} onClick={() => dl('xlsx')}>
+          Unduh Excel
+        </Button>
+      </div>
+    </Card>
+  );
+}
+
 function DelegatesCard() {
   const { toast } = useFeedback();
   const { data, reload } = useLoad(() => api.get<{ userId: number; fullName: string; delegate: boolean }[]>('/parking-status/delegates'));

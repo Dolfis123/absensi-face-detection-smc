@@ -13,7 +13,9 @@ import {
   WARNING_AT,
   WarningType,
 } from '../services/discipline';
-import { receiptsFor, sendLetterPdf } from '../services/receipts';
+import { receiptsFor, sendLetterPdf, sendLettersBundlePdf, witDateTime } from '../services/receipts';
+import { LetterListRow, sendLetterListPdf, sendLetterListXlsx } from '../services/disciplineExport';
+import { eachDate } from '../utils/time';
 import { buildRecap } from '../services/recapService';
 import { ah, HttpError } from '../utils/http';
 import { addDays, DATE_RE, witNow } from '../utils/time';
@@ -172,6 +174,75 @@ router.post(
       );
     });
     res.status(201).json(letter);
+  }),
+);
+
+/** Surat dalam rentang tanggal (urut tanggal surat) — untuk daftar & cetak sekaligus. */
+async function lettersInRange(q: unknown) {
+  const today = witNow().date;
+  const v = z
+    .object({
+      from: z.string().regex(DATE_RE).default(`${today.slice(0, 7)}-01`),
+      to: z.string().regex(DATE_RE).default(today),
+      voided: z.enum(['0', '1']).default('1'),
+    })
+    .parse(q);
+  if (v.to < v.from) throw new HttpError(400, 'Tanggal akhir harus sesudah tanggal awal');
+  if (eachDate(v.from, v.to).length > 370) throw new HttpError(400, 'Rentang paling lama 1 tahun');
+  const letters = await DisciplineLetter.findAll({
+    where: { letterDate: { [Op.between]: [v.from, v.to] }, ...(v.voided === '0' ? { voidedAt: null } : {}) },
+    order: [['letterDate', 'ASC'], ['seq', 'ASC'], ['id', 'ASC']],
+  });
+  return { ...v, letters };
+}
+
+async function listRows(letters: DisciplineLetter[]): Promise<LetterListRow[]> {
+  const users = await User.findAll({ where: { id: [...new Set(letters.flatMap((l) => [l.userId, l.createdById]))].concat(0) }, attributes: ['id', 'fullName', 'nik'] });
+  const u = new Map(users.map((x) => [x.id, x]));
+  const receipts = await receiptsFor('LETTER', letters.map((l) => l.id), 1);
+  return letters.map((l) => {
+    const rec = receipts.get(`${l.id}|${l.userId}|1`)?.receivedAt;
+    return {
+      number: l.number,
+      type: l.type,
+      letterDate: l.letterDate,
+      employee: u.get(l.userId)?.fullName ?? '?',
+      nik: u.get(l.userId)?.nik ?? '',
+      alfaDates: l.alfaDates,
+      reportDate: l.reportDate,
+      reportTime: l.reportTime,
+      reportPlace: l.reportPlace,
+      voided: !!l.voidedAt,
+      voidReason: l.voidReason,
+      receivedAt: rec ? witDateTime(rec) : null,
+      createdBy: u.get(l.createdById)?.fullName ?? '?',
+    };
+  });
+}
+const rangeName = (from: string, to: string) => (from === to ? from : `${from}_sd_${to}`);
+
+router.get(
+  '/letters/export.pdf',
+  ah(async (req, res) => {
+    const d = await lettersInRange(req.query);
+    sendLetterListPdf(res, await listRows(d.letters), await getDisciplineSettings(), d.from, d.to, currentUser(req).fullName, `daftar-surat-disiplin_${rangeName(d.from, d.to)}.pdf`);
+  }),
+);
+
+router.get(
+  '/letters/export.xlsx',
+  ah(async (req, res) => {
+    const d = await lettersInRange(req.query);
+    await sendLetterListXlsx(res, await listRows(d.letters), await getDisciplineSettings(), d.from, d.to, `daftar-surat-disiplin_${rangeName(d.from, d.to)}.xlsx`);
+  }),
+);
+
+/** Semua surat berlaku dalam rentang tanggal digabung dalam satu PDF untuk dicetak sekaligus. */
+router.get(
+  '/letters/bundle.pdf',
+  ah(async (req, res) => {
+    const d = await lettersInRange({ ...(req.query as object), voided: '0' });
+    await sendLettersBundlePdf(res, d.letters, `surat-disiplin_${rangeName(d.from, d.to)}.pdf`, `Surat Disiplin ${d.from} s.d. ${d.to}`);
   }),
 );
 

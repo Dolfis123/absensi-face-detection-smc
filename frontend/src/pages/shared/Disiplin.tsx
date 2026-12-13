@@ -270,6 +270,48 @@ function CreateLetter({ row, onClose, onCreated }: { row: Row; onClose: () => vo
   );
 }
 
+/** Unduh daftar surat (PDF/Excel) dan cetak semua surat dalam satu PDF, per rentang tanggal surat. */
+function LetterExport() {
+  const { toast } = useFeedback();
+  const today = todayWIT();
+  const [from, setFrom] = useState(`${today.slice(0, 7)}-01`);
+  const [to, setTo] = useState(today);
+  const [busy, setBusy] = useState<string | null>(null);
+  const name = from === to ? from : `${from}_sd_${to}`;
+  async function dl(key: string, url: string, file: string) {
+    if (to < from) return toast('Tanggal akhir harus sesudah tanggal awal', 'error');
+    setBusy(key);
+    try {
+      await downloadFile(`${url}?from=${from}&to=${to}`, file);
+    } catch (e) {
+      toast(errMsg(e), 'error');
+    } finally {
+      setBusy(null);
+    }
+  }
+  return (
+    <Card className="mb-4" title="Unduh & cetak surat" subtitle="Berdasarkan tanggal surat. Daftar memuat semua surat (termasuk yang dibatalkan); cetak semua hanya surat yang berlaku.">
+      <div className="flex flex-wrap items-end gap-3">
+        <Field label="Dari tanggal">
+          <Input type="date" value={from} max={today} onChange={(e) => e.target.value && setFrom(e.target.value)} />
+        </Field>
+        <Field label="Sampai tanggal">
+          <Input type="date" value={to} max={today} min={from} onChange={(e) => e.target.value && setTo(e.target.value)} />
+        </Field>
+        <Button icon="download" loading={busy === 'list-pdf'} onClick={() => dl('list-pdf', '/discipline/letters/export.pdf', `daftar-surat-disiplin_${name}.pdf`)}>
+          Daftar Surat (PDF)
+        </Button>
+        <Button variant="secondary" icon="download" loading={busy === 'list-xlsx'} onClick={() => dl('list-xlsx', '/discipline/letters/export.xlsx', `daftar-surat-disiplin_${name}.xlsx`)}>
+          Daftar Surat (Excel)
+        </Button>
+        <Button variant="secondary" icon="fileText" loading={busy === 'bundle'} onClick={() => dl('bundle', '/discipline/letters/bundle.pdf', `surat-disiplin_${name}.pdf`)}>
+          Cetak Semua Surat (PDF)
+        </Button>
+      </div>
+    </Card>
+  );
+}
+
 function SuratTerbit({ isAdmin }: { isAdmin: boolean }) {
   const { toast } = useFeedback();
   const { data, reload } = useLoad(() => api.get<Letter[]>('/discipline/letters'));
@@ -291,6 +333,8 @@ function SuratTerbit({ isAdmin }: { isAdmin: boolean }) {
 
   if (!data) return <Loading />;
   return (
+    <>
+    <LetterExport />
     <Card title="Surat yang Sudah Diterbitkan" subtitle="Cetak, tandatangani, lalu serahkan kepada karyawan dan minta tanda terima">
       {data.length === 0 ? (
         <Empty title="Belum ada surat" />
@@ -366,6 +410,7 @@ function SuratTerbit({ isAdmin }: { isAdmin: boolean }) {
         </div>
       </Modal>
     </Card>
+    </>
   );
 }
 

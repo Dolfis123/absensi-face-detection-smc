@@ -5,8 +5,8 @@
 import type { Response } from 'express';
 import { Op } from 'sequelize';
 import { DisciplineLetter, DocumentReceipt, ReceiptKind, User } from '../models';
-import { getDisciplineSettings } from './discipline';
-import { sendDisciplinePdf } from './disciplinePdf';
+import { DisciplineSettings, getDisciplineSettings } from './discipline';
+import { LetterData, sendDisciplineBundlePdf, sendDisciplinePdf } from './disciplinePdf';
 
 const POSITION: Record<string, string> = { KARYAWAN: 'Petugas Parkir' };
 
@@ -44,6 +44,19 @@ export async function markReceived(kind: ReceiptKind, refId: number, userId: num
 
 /** PDF surat disiplin, dengan baris tanda terima digital bila petugas sudah mengonfirmasi. */
 export async function sendLetterPdf(res: Response, l: DisciplineLetter) {
+  const { data, settings, filename } = await letterData(l);
+  sendDisciplinePdf(res, data, settings, filename);
+}
+
+/** Semua surat (sesuai urutan) dalam satu PDF untuk dicetak sekaligus. */
+export async function sendLettersBundlePdf(res: Response, letters: DisciplineLetter[], filename: string, title: string) {
+  const items = [];
+  for (const l of letters) items.push(await letterData(l));
+  sendDisciplineBundlePdf(res, items.map((x) => x.data), await getDisciplineSettings(), filename, title);
+}
+
+/** Data surat siap dicetak (karyawan, surat sebelumnya, tanda terima digital). */
+export async function letterData(l: DisciplineLetter): Promise<{ data: LetterData; settings: DisciplineSettings; filename: string }> {
   const [user, settings, receipt] = await Promise.all([
     User.findByPk(l.userId),
     getDisciplineSettings(),
@@ -58,9 +71,8 @@ export async function sendLetterPdf(res: Response, l: DisciplineLetter) {
       })
     : null;
   const position = user?.role === 'KOORDINATOR' ? settings.coordinatorTitle : (POSITION[user?.role ?? ''] ?? '-');
-  sendDisciplinePdf(
-    res,
-    {
+  return {
+    data: {
       type: l.type,
       number: l.number,
       letterDate: l.letterDate,
@@ -75,6 +87,6 @@ export async function sendLetterPdf(res: Response, l: DisciplineLetter) {
       receivedText: receipt?.receivedAt ? `Diterima secara digital oleh ${user?.fullName ?? '-'} pada ${witDateTime(receipt.receivedAt)} melalui aplikasi SMC-FaceAttend.` : null,
     },
     settings,
-    `${l.number.replace(/\//g, '-')}_${(user?.fullName ?? 'karyawan').replace(/[^\w]+/g, '-')}.pdf`,
-  );
+    filename: `${l.number.replace(/\//g, '-')}_${(user?.fullName ?? 'karyawan').replace(/[^\w]+/g, '-')}.pdf`,
+  };
 }
