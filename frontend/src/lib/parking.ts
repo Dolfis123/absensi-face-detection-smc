@@ -9,6 +9,8 @@ export interface ParkingSettings {
   ticketAt: 'MASUK' | 'KELUAR';
   carLots: number;
   motorLots: number;
+  /** Mulai penarikan karcis; sebelum tanggal ini petugas belum melihat menunya */
+  startDate: string;
 }
 
 export interface Mismatch {
@@ -36,6 +38,48 @@ export interface HourlyRow {
   revenue: number;
   fullName?: string;
   postLabel?: string | null;
+}
+
+export interface TicketUsage {
+  given: number;
+  sold: number;
+  voided: number;
+  back: number;
+}
+export interface HandoutRow {
+  id: number;
+  date: string;
+  guardId: number;
+  guardName: string;
+  collectorId: number;
+  collectorName: string;
+  countedBy: string | null;
+  postLabel: string | null;
+  carFrom: number | null;
+  carTo: number | null;
+  motorFrom: number | null;
+  motorTo: number | null;
+  carNext: number | null;
+  motorNext: number | null;
+  rateCar: number;
+  rateMotor: number;
+  changeCash: number;
+  cash: number | null;
+  note: string | null;
+  countNote: string | null;
+  status: 'DISERAHKAN' | 'DITERIMA' | 'DITOLAK' | 'BATAL' | 'DIHITUNG' | 'DISETOR';
+  car: TicketUsage;
+  motor: TicketUsage;
+  /** Hasil karcis, uang seharusnya (hasil + modal), selisih */
+  revenue: number;
+  expected: number;
+  diff: number | null;
+}
+export interface HandoutAccess {
+  manage: boolean;
+  guard: boolean;
+  useHandouts: boolean;
+  waiting: number;
 }
 
 export interface DepositRow {

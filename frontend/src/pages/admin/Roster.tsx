@@ -4,9 +4,10 @@ import { useLoad } from '../../components/attendance';
 import { RosterDownloadButtons } from '../../components/RosterDownload';
 import { WhatsappDayButton } from '../../components/WhatsappDay';
 import { Alert, Button, Card, Field, Loading, PageHeader, Select } from '../../components/ui';
-import { api, errMsg, Holiday, Role, Shift } from '../../lib/api';
+import { useFeedback } from '../../components/feedback';
+import { api, ApiError, errMsg, Holiday, Role, Shift } from '../../lib/api';
 import { useAuth } from '../../lib/auth';
-import { addDays, EMPTY_CLS, fmtDate, mondayOf, OFF_CLS, OFF_STYLE, shiftColorCls, shiftShort, shortDay, todayWIT } from '../../lib/format';
+import { addDays, EMPTY_CLS, fmtDate, mondayOf, OFF_CLS, OFF_STYLE, shiftShort, shiftStyle, shortDay, todayWIT } from '../../lib/format';
 
 interface RosterResponse {
   employees: { id: number; fullName: string; nik: string; role: Role; defaultShiftId: number | null }[];
@@ -22,6 +23,7 @@ const key = (u: number, d: string) => `${u}|${d}`;
 
 export default function Roster() {
   const { user } = useAuth();
+  const { confirm } = useFeedback();
   const today = todayWIT();
   const [weekStart, setWeekStart] = useState(mondayOf(today));
   const weekEnd = addDays(weekStart, 6);
@@ -50,6 +52,8 @@ export default function Roster() {
   if (loading && !data) return <Loading />;
   if (!data) return <Alert>{error}</Alert>;
   const [roster, shifts, holidays] = data;
+  const choices = shifts.filter((s) => s.active !== false);
+  const shown = shifts.filter((s) => s.active !== false || roster.schedules.some((x) => x.shiftId === s.id));
   const original = new Map<string, Cell>(roster.schedules.map((s) => [key(s.userId, s.date), toCell(s.shiftId)]));
   const holidaySet = new Map(holidays.map((h) => [h.date, h.name]));
   const postOf = new Map(roster.schedules.map((s) => [key(s.userId, s.date), s.post]));
@@ -61,13 +65,14 @@ export default function Roster() {
   const locked = (userId: number, date: string) => date < today || (date === today && user?.role !== 'SUPER_ADMIN' && userId === user?.id);
   const cycle = (userId: number, date: string) => {
     if (locked(userId, date)) return;
-    const order: Cell[] = [null, ...shifts.map((s) => s.id), 'OFF'];
+    const order: Cell[] = [null, ...choices.map((s) => s.id), 'OFF'];
+    // Sel lama yang berisi shift nonaktif: klik pertama kembali ke kosong
     const cur = draft.get(key(userId, date)) ?? null;
     const next = order[(order.indexOf(cur) + 1) % order.length];
     setDraft((d) => new Map(d).set(key(userId, date), next));
   };
 
-  async function save() {
+  async function save(force = false) {
     setSaving(true);
     setMsg(null);
     try {
@@ -75,11 +80,29 @@ export default function Roster() {
         const [userId, date] = k.split('|');
         return { userId: Number(userId), date, shiftId: typeof v === 'number' ? v : null, off: v === 'OFF' };
       });
-      await api.put('/admin/schedules', { entries });
+      await api.put('/admin/schedules', { entries, force });
       setMsg({ kind: 'success', text: `${entries.length} perubahan roster disimpan` });
       reload();
     } catch (e) {
-      setMsg({ kind: 'error', text: errMsg(e) });
+      const clashes = e instanceof ApiError ? (e.details?.clashes as string[] | undefined) : undefined;
+      if (clashes?.length) {
+        const ok = await confirm({
+          title: 'Ada petugas yang tidak boleh satu shift',
+          message: (
+            <>
+              <ul className="mb-2 max-h-48 list-disc overflow-y-auto pl-4">
+                {clashes.map((c) => (
+                  <li key={c}>{c}</li>
+                ))}
+              </ul>
+              Tetap simpan? Keputusan ini tercatat di Riwayat perubahan.
+            </>
+          ),
+          confirmLabel: 'Tetap Simpan',
+          danger: true,
+        });
+        if (ok) return void save(true);
+      } else setMsg({ kind: 'error', text: errMsg(e) });
     } finally {
       setSaving(false);
     }
@@ -97,16 +120,16 @@ export default function Roster() {
   }
 
   const shiftOf = (id: number) => shifts.find((s) => s.id === id);
-  const cellCls = (v: Cell) => (v === 'OFF' ? OFF_CLS : v === null ? EMPTY_CLS : shiftColorCls(shiftOf(v)?.code));
+  const cellCls = (v: Cell) => (v === 'OFF' ? OFF_CLS : v === null ? EMPTY_CLS : '');
   const cellText = (v: Cell) => (v === 'OFF' ? 'OFF' : v === null ? '—' : shiftOf(v) ? shiftShort(shiftOf(v)!) : '?');
 
   // Keterangan warna di ATAS tabel supaya langsung terbaca
   const legend = (
     <div className="mb-4 space-y-2 text-xs text-slate-700">
       <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
-        {shifts.map((s) => (
+        {shown.map((s) => (
           <span key={s.id} className="flex items-center gap-1.5">
-            <span className={`flex h-6 w-12 items-center justify-center rounded text-[11px] font-extrabold ${shiftColorCls(s.code)}`}>{shiftShort(s)}</span>
+            <span className={`flex h-6 w-12 items-center justify-center rounded text-[11px] font-extrabold `} style={shiftStyle(s)}>{shiftShort(s)}</span>
             {s.name} ({s.startTime}–{s.endTime})
           </span>
         ))}
@@ -141,7 +164,7 @@ export default function Roster() {
     <>
       <PageHeader
         title="Roster Shift Dinamis"
-        subtitle={`Klik sel untuk mengganti: kosong → ${shifts.map((s) => s.name).join(' → ')} → Off. Tanggal yang sudah lewat terkunci.`}
+        subtitle={`Klik sel untuk mengganti: kosong → ${choices.map((s) => s.name).join(' → ')} → Off. Tanggal yang sudah lewat terkunci.`}
         actions={
           <>
             {user?.role === 'SUPER_ADMIN' && (
@@ -202,7 +225,7 @@ export default function Roster() {
                         <button
                           onClick={() => cycle(e.id, d)}
                           disabled={past}
-                          style={v === 'OFF' ? OFF_STYLE : undefined}
+                          style={v === 'OFF' ? OFF_STYLE : typeof v === 'number' ? shiftStyle(shiftOf(v)) : undefined}
                           className={`flex h-12 w-full min-w-[5rem] flex-col items-center justify-center rounded-md px-1 text-base font-extrabold leading-none ${cellCls(v)} ${
                             changed ? 'ring-4 ring-amber-400 ring-offset-1' : ''
                           } ${past ? 'cursor-not-allowed opacity-60' : 'hover:brightness-110'}`}
@@ -224,7 +247,7 @@ export default function Roster() {
           <Button variant="secondary" onClick={fillDefault} title="Hari yang sudah ditandai Off atau sudah berisi shift tidak diubah">
             Isi yang kosong dari shift default
           </Button>
-          <Button onClick={save} loading={saving} disabled={changes.length === 0}>
+          <Button onClick={() => save()} loading={saving} disabled={changes.length === 0}>
             Simpan {changes.length > 0 && `(${changes.length})`}
           </Button>
         </div>

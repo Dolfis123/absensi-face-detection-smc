@@ -11,9 +11,9 @@ import {
   SlotType,
   User,
 } from '../models';
-import { eachDate, witNow } from '../utils/time';
+import { eachDate, minutesSince, witNow } from '../utils/time';
 import { getBreakTrackingSince } from './settings';
-import { activeBreak, breakReturnDeadline, loadShifts, slotDeadline } from './shiftService';
+import { activeBreak, breakReturnDeadline, loadShifts, slotCloses } from './shiftService';
 import { getTestAccountIds } from './testAccounts';
 import { activeMarks } from './notWorking';
 
@@ -230,7 +230,8 @@ export async function buildRecap(from: string, to: string, userIds?: number[]): 
       }
       const closedBy = (type: 'MASUK' | 'PULANG') => {
         const slot = shift.slots.find((s) => s.type === type);
-        return !!slot && (date < now.date || (date === now.date && now.minutes > slotDeadline(slot)));
+        // Dihitung sejak 00:00 tanggal jadwal: Absen Pulang shift malam baru tutup besoknya (mis. 00:30)
+        return !!slot && minutesSince(date, now) > slotCloses(shift, slot);
       };
       const result = classifyAttendance(
         atts.map((a) => ({ slotType: a.slotType, status: a.status })),

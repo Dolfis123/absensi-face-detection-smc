@@ -15,6 +15,7 @@
  *  - PPh 21 (TER kategori A): 0% untuk penghasilan bruto sebulan s.d. Rp 5.400.000; di atas itu ditandai untuk HRD.
  */
 import { AppSetting, Role, sequelize, ShiftChangeLog } from '../models';
+import { shiftSpan } from '../utils/time';
 import type { DayRecord, Summary } from './recapService';
 
 export interface BpjsSettings {
@@ -348,8 +349,9 @@ export function computePayroll(inputs: PayInput[], s: PayrollSettings, shiftStar
 /** Lanjut sebagian shift = jam shift tambahan bertabrakan dengan shift sendiri hari itu (mis. Siang 14–21 → Shift 2 16–22.30). */
 export function isPartialExtra(own: { startTime: string; endTime: string } | undefined, target: { startTime: string; endTime: string }) {
   if (!own) return false;
-  const m = (t: string) => Number(t.slice(0, 2)) * 60 + Number(t.slice(3, 5));
-  return Math.min(m(own.endTime), m(target.endTime)) - Math.max(m(own.startTime), m(target.startTime)) > 0;
+  const a = shiftSpan(own);
+  const b = shiftSpan(target);
+  return Math.min(a.end, b.end) - Math.max(a.start, b.start) > 0;
 }
 
 export const rupiah = (n: number) => `Rp ${Math.round(n).toLocaleString('id-ID')}`;

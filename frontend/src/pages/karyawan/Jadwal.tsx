@@ -1,7 +1,7 @@
 import { useLoad } from '../../components/attendance';
 import { Alert, Badge, Card, Empty, Loading, PageHeader } from '../../components/ui';
 import { api, Holiday, Shift } from '../../lib/api';
-import { addDays, fmtDate, OFF_CLS, shiftColorCls, todayWIT } from '../../lib/format';
+import { addDays, fmtDate, OFF_CLS, shiftStyle, todayWIT } from '../../lib/format';
 
 interface ScheduleResponse {
   schedules: { date: string; off: boolean; post: string | null; shift: { id: number; name: string; startTime: string; endTime: string } | null }[];
@@ -24,7 +24,7 @@ export default function Jadwal() {
   const postByDate = new Map(sched.schedules.map((s) => [s.date, s.post]));
   const offDates = new Set(sched.schedules.filter((s) => s.off).map((s) => s.date));
   const holidays = new Map(sched.holidays.map((h) => [h.date, h.name]));
-  const shiftBadge = (id: number) => shiftColorCls(shifts.find((s) => s.id === id)?.code);
+  const shiftBadge = (id: number) => shiftStyle(shifts.find((s) => s.id === id));
   const days = Array.from({ length: 14 }, (_, i) => addDays(today, i));
 
   return (
@@ -48,9 +48,9 @@ export default function Jadwal() {
                     <Badge className={OFF_CLS}>OFF (libur)</Badge>
                   ) : shift ? (
                     <span className="text-right">
-                      <Badge className={shiftBadge(shift.id)}>
+                      <span className="inline-flex rounded-full px-2.5 py-0.5 text-xs font-semibold" style={shiftBadge(shift.id)}>
                         {shift.name} · {shift.startTime}–{shift.endTime}
-                      </Badge>
+                      </span>
                       {postByDate.get(d) && <div className="mt-0.5 text-xs font-normal text-slate-500">Pos: {postByDate.get(d)}</div>}
                     </span>
                   ) : (

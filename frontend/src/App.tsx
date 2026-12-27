@@ -18,6 +18,7 @@ import Identitas from './pages/admin/Identitas';
 import Sistem from './pages/admin/Sistem';
 import Dokumen from './pages/karyawan/Dokumen';
 import RosterOtomatis from './pages/admin/RosterOtomatis';
+import PetugasKhusus from './pages/admin/PetugasKhusus';
 import OperasionalPengelola from './pages/parkir/Pengelola';
 import Disiplin from './pages/shared/Disiplin';
 import OperasionalPetugas from './pages/parkir/Petugas';
@@ -88,6 +89,7 @@ export default function App() {
         <Route path="disiplin" element={<Guard roles={REVIEWERS}><Disiplin /></Guard>} />
         <Route path="karyawan" element={<Guard roles={ADMIN}><Karyawan /></Guard>} />
         <Route path="roster" element={<Guard roles={REVIEWERS}><Roster /></Guard>} />
+        <Route path="petugas-khusus" element={<Guard roles={ADMIN}><PetugasKhusus /></Guard>} />
         <Route path="roster-otomatis" element={<Guard roles={ADMIN}><RosterOtomatis /></Guard>} />
         <Route path="upah" element={<Guard roles={ADMIN}><Upah /></Guard>} />
         <Route path="identitas" element={<Guard roles={ADMIN}><Identitas /></Guard>} />

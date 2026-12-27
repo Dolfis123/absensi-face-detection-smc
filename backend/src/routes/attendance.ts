@@ -17,11 +17,11 @@ import {
 import { env } from '../config/env';
 import { rankFaces } from '../services/faceClient';
 import { decideIdentity, matchPin } from '../services/identity';
-import { label, loadShifts, resolveActiveSlot } from '../services/shiftService';
+import { label, loadShifts, resolveActiveSlot, slotCloses } from '../services/shiftService';
 import { haversineMeters } from '../utils/geo';
 import { findActiveMark } from '../services/notWorking';
 import { ah, HttpError } from '../utils/http';
-import { witNow } from '../utils/time';
+import { addDays, isOvernight, minutesSince, witNow } from '../utils/time';
 
 /** Endpoint publik untuk tombol "Absen Sekarang" (tanpa login). */
 const router = Router();
@@ -81,9 +81,16 @@ router.post(
       );
     }
 
-    // 2) Hari libur
+    // 2) Hari libur. Shift yang melewati tengah malam (mis. 18:00–00:00) masih boleh absen pulang
+    // untuk jadwal KEMARIN, juga bila tanggal barunya hari libur (mis. 1 Januari).
+    const shifts = await loadShifts();
+    const yesterday = addDays(now.date, -1);
+    const sinceYesterday = minutesSince(yesterday, now);
+    const nightOpen = new Set(
+      [...shifts.values()].filter((s) => isOvernight(s) && s.slots.some((x) => x.type === 'PULANG' && sinceYesterday <= slotCloses(s, x))).map((s) => s.id),
+    );
     const holiday = await Holiday.findOne({ where: { date: now.date } });
-    if (holiday) throw new HttpError(409, `Hari ini libur (${holiday.name}). Absensi tidak diperlukan.`);
+    if (holiday && nightOpen.size === 0) throw new HttpError(409, `Hari ini libur (${holiday.name}). Absensi tidak diperlukan.`);
 
     // 3) Pencocokan wajah terhadap seluruh karyawan aktif yang sudah terdaftar wajahnya
     const employees = await User.findAll({ where: { role: [...ATTENDEE_ROLES], isActive: true } });
@@ -115,29 +122,41 @@ router.post(
     }
     const user = employees.find((u) => u.id === match.id)!;
 
+    // Jadwal yang sedang dikerjakan: shift malam kemarin selama Absen Pulangnya masih dibuka, selain itu jadwal hari ini
+    let workDate = now.date;
+    if (nightOpen.size > 0) {
+      const night = await EmployeeSchedule.findOne({ where: { userId: user.id, date: yesterday, shiftId: [...nightOpen] } });
+      const went = night && (await Attendance.findAll({ where: { userId: user.id, date: yesterday, active: true }, attributes: ['slotType'] }));
+      if (went && went.some((a) => a.slotType === 'MASUK')) {
+        if (!went.some((a) => a.slotType === 'PULANG')) workDate = yesterday;
+        else if (now.minutes < 4 * 60) throw new HttpError(409, `${user.fullName}: Absen Pulang ${shifts.get(night!.shiftId!)!.name} sudah tercatat sebelumnya`);
+      }
+    }
+    if (holiday && workDate === now.date) throw new HttpError(409, `Hari ini libur (${holiday.name}). Absensi tidak diperlukan.`);
+
     // 4) Izin/sakit/cuti yang sudah disetujui mengunci status hari ini
     const leave = await LeaveRequest.findOne({
       where: {
         userId: user.id,
         status: 'APPROVED',
-        startDate: { [Op.lte]: now.date },
-        endDate: { [Op.gte]: now.date },
+        startDate: { [Op.lte]: workDate },
+        endDate: { [Op.gte]: workDate },
       },
     });
     if (leave) throw new HttpError(409, `${user.fullName}, hari ini Anda tercatat ${leave.type}.`);
-    if (await findActiveMark(user.id, now.date)) {
+    if (await findActiveMark(user.id, workDate)) {
       throw new HttpError(409, `${user.fullName}, hari ini Anda ditandai TIDAK BEKERJA oleh Super Admin (dihitung Alfa). Hubungi Super Admin bila ada kekeliruan.`);
     }
 
     // 5) Roster harian → slot aktif
-    const schedule = await EmployeeSchedule.findOne({ where: { userId: user.id, date: now.date } });
+    const schedule = await EmployeeSchedule.findOne({ where: { userId: user.id, date: workDate } });
     if (!schedule) throw new HttpError(409, `${user.fullName}, Anda tidak memiliki jadwal shift hari ini.`);
     if (schedule.shiftId === null) throw new HttpError(409, `${user.fullName}, hari ini jadwal Anda Off (libur). Absensi tidak diperlukan.`);
-    const shift = (await loadShifts()).get(schedule.shiftId);
+    const shift = shifts.get(schedule.shiftId);
     if (!shift) throw new HttpError(500, 'Data shift tidak ditemukan');
 
-    const existing = await Attendance.findAll({ where: { userId: user.id, date: now.date, active: true } });
-    const resolution = resolveActiveSlot(shift, now.minutes, new Map(existing.map((a) => [a.slotType, a])), {
+    const existing = await Attendance.findAll({ where: { userId: user.id, date: workDate, active: true } });
+    const resolution = resolveActiveSlot(shift, minutesSince(workDate, now), new Map(existing.map((a) => [a.slotType, a])), {
       allowBreak: takesBreak(user.role),
     });
     if (!resolution.ok) throw new HttpError(409, `${user.fullName}: ${resolution.reason}`);
@@ -145,7 +164,7 @@ router.post(
     const record = await Attendance.create({
       userId: user.id,
       shiftId: shift.id,
-      date: now.date,
+      date: workDate,
       slotType: resolution.slotType,
       status: resolution.status,
       recordedAt: now.instant,

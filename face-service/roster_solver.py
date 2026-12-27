@@ -9,7 +9,12 @@ Isi tiap sel: 'S1', 'S2', 'SG' (Shift Siang), 'FULL' (shift tetap, mis. Shift Pe
 Koordinator), 'OFF', atau None untuk hari libur nasional (tidak dijadwalkan).
 
 Komposisi harian: Shift 1 tepat shift1Count orang, Shift Siang tepat siangCount orang
-(hanya yang boleh, mis. bukan petugas perempuan), sisanya Shift 2.
+(hanya yang boleh, mis. bukan petugas perempuan), shift khusus 'X<id>' (mis. Shift Malam) sesuai
+jumlah per tanggal, sisanya Shift 2. Karyawan yang shift tetapnya shift khusus itu ikut dihitung;
+saat ia Off, penggantinya diambil dari karyawan yang digilir.
+
+Kelompok "tidak boleh satu shift" wajib dipenuhi. Karyawan terpilih untuk pintu masuk diusahakan
+cukup di setiap shift (kekurangannya diberi biaya besar, lalu dilaporkan backend).
 """
 from __future__ import annotations
 
@@ -21,7 +26,7 @@ from ortools.sat.python import cp_model
 WEEKEND = {0, 6}  # 0 = Minggu, 6 = Sabtu
 
 
-def _build(req: dict[str, Any], *, short_rest: bool = True, off_cap: bool = True, staffing: bool = True):
+def _build(req: dict[str, Any], *, short_rest: bool = True, off_cap: bool = True, staffing: bool = True, separate: bool = True, extra: bool = True):
     emps = req["employees"]
     dates = req["dates"]  # [{date, weekday, holiday}]
     off_per_week = int(req.get("offPerWeek", 1))
@@ -40,6 +45,8 @@ def _build(req: dict[str, Any], *, short_rest: bool = True, off_cap: bool = True
     SG: dict = {}
     OFF: dict = {}
     FULL: dict = {}
+    extras = req.get("extras") or []
+    XV: dict = {x["key"]: {} for x in extras}
     for e in emps:
         eid = e["id"]
         for i in work:
@@ -51,7 +58,14 @@ def _build(req: dict[str, Any], *, short_rest: bool = True, off_cap: bool = True
                 S1[eid, i] = m.NewBoolVar(f"s1_{eid}_{i}")
                 S2[eid, i] = m.NewBoolVar(f"s2_{eid}_{i}")
                 SG[eid, i] = m.NewBoolVar(f"sg_{eid}_{i}")
-                m.AddExactlyOne([S1[eid, i], S2[eid, i], SG[eid, i], OFF[eid, i]])
+                mine = []
+                for x in extras:
+                    v = m.NewBoolVar(f"{x['key']}_{eid}_{i}")
+                    XV[x["key"]][eid, i] = v
+                    mine.append(v)
+                    if x["counts"][i] == 0 or x["key"] in (e.get("blocked") or []):
+                        m.Add(v == 0)
+                m.AddExactlyOne([S1[eid, i], S2[eid, i], SG[eid, i], OFF[eid, i], *mine])
                 if n_sg == 0 or wd[i] in e.get("noSiangDays", []):
                     m.Add(SG[eid, i] == 0)
             # Hari Off hanya pada hari yang diperbolehkan
@@ -87,6 +101,78 @@ def _build(req: dict[str, Any], *, short_rest: bool = True, off_cap: bool = True
             m.Add(sum(S2[e["id"], i] for e in rot) >= 1)
 
     penalties = []
+
+    # Shift khusus (mis. Shift Malam 1 orang): yang shift tetapnya itu + pengganti = jumlah per hari
+    for x in extras:
+        holders = [e for e in fixed if e.get("fixedKey") == x["key"]]
+        for i in work:
+            need = x["counts"][i]
+            if need == 0 or not extra:
+                continue
+            reserve = sum(XV[x["key"]][e["id"], i] for e in rot)
+            regular = sum(FULL[e["id"], i] for e in holders)
+            if len(holders) <= need:
+                m.Add(reserve + regular == need)
+            else:
+                m.Add(reserve + regular >= need)
+                penalties.append(50 * reserve)
+
+    def on(key: str, eid: int, i: int):
+        table = S1 if key == "S1" else S2 if key == "S2" else SG if key == "SG" else XV.get(key)
+        return table.get((eid, i)) if table is not None else None
+
+    # Jeda istirahat yang melibatkan shift khusus, mis. Shift Malam (pulang 00:00) lalu besok Shift 1
+    for a_key, b_key in req.get("restPairs") or []:
+        for e in rot:
+            eid = e["id"]
+            for b in range(len(dates)):
+                vb = None if dates[b]["holiday"] else on(b_key, eid, b)
+                if vb is None:
+                    continue
+                if b == 0:
+                    if prev.get(eid) != a_key:
+                        continue
+                    va = 1
+                else:
+                    va = None if dates[b - 1]["holiday"] else on(a_key, eid, b - 1)
+                    if va is None:
+                        continue
+                if b_key == "S1" and wd[b] in e["noShift2Days"]:
+                    z = m.NewBoolVar(f"rx_{a_key}_{eid}_{b}")
+                    m.Add(z >= va + vb - 1)
+                    penalties.append(3 * z)
+                elif short_rest:
+                    m.Add(va + vb <= 1)
+
+    # Kelompok yang tidak boleh satu shift di hari yang sama (termasuk yang shiftnya tetap)
+    if separate:
+        by_id = {e["id"]: e for e in emps}
+        keys = ["S1", "S2", "SG", *XV.keys(), *sorted({e["fixedKey"] for e in fixed if e.get("fixedKey") and e["fixedKey"].startswith("F")})]
+        for ids in req.get("groups") or []:
+            members = [by_id[u] for u in ids if u in by_id]
+            for i in work:
+                for key in keys:
+                    vs = [FULL[e["id"], i] if e["fixed"] else on(key, e["id"], i) for e in members if not e["fixed"] or e.get("fixedKey") == key]
+                    vs = [v for v in vs if v is not None]
+                    if len(vs) > 1:
+                        m.Add(sum(vs) <= 1)
+
+    # Karyawan terpilih untuk pintu masuk: cukup di Shift 1 dan Shift 2 setiap hari
+    t = req.get("trusted")
+    if t:
+        chosen = [e["id"] for e in rot if e["id"] in set(t["ids"])]
+        coord = [e["id"] for e in emps if e["id"] in set(t["coordinatorIds"])]
+        for i in work:
+            need1 = t["s1"]
+            if coord and t["coordinatorSlots"]:
+                off_all = m.NewBoolVar(f"coordoff_{i}")
+                m.Add(off_all >= sum(OFF[c, i] for c in coord) - len(coord) + 1)
+                need1 = need1 + t["coordinatorSlots"] * off_all
+            for table, need, tag in ((S1, need1, "s1"), (S2, t["s2"], "s2")):
+                short = m.NewIntVar(0, 20, f"trust_{tag}_{i}")
+                m.Add(short >= need - sum(table[c, i] for c in chosen))
+                penalties.append(300 * short)
+
     # Pulang malam (S2) lalu besok masuk pagi (S1): wajib dihindari, KECUALI besoknya memang
     # wajib Shift 1 karena aturan orang itu (mis. Apriando kuliah malam) — itu hanya dikurangi.
     exempt_count = []
@@ -165,6 +251,19 @@ def _build(req: dict[str, Any], *, short_rest: bool = True, off_cap: bool = True
             m.Add(glo <= csg[e["id"]])
         penalties.append(100 * (ghi - glo))
 
+    # Shift khusus dibagi rata di antara yang boleh
+    for x in extras:
+        can = [e for e in rot if x["key"] not in (e.get("blocked") or [])]
+        if len(can) < 2 or not any(x["counts"]):
+            continue
+        cx = {e["id"]: sum(XV[x["key"]][e["id"], i] for i in work) for e in can}
+        xhi = m.NewIntVar(0, n_days, f"{x['key']}_max")
+        xlo = m.NewIntVar(0, n_days, f"{x['key']}_min")
+        for e in can:
+            m.Add(xhi >= cx[e["id"]])
+            m.Add(xlo <= cx[e["id"]])
+        penalties.append(100 * (xhi - xlo))
+
     rotating_off = [e for e in emps if len(e["offDays"]) > 1]
     if len(rotating_off) >= 2:
         wkd = {e["id"]: sum(OFF[e["id"], i] for i in work if wd[i] in WEEKEND) for e in rotating_off}
@@ -200,12 +299,12 @@ def _build(req: dict[str, Any], *, short_rest: bool = True, off_cap: bool = True
                 penalties.append(5 * ex)
 
     m.Minimize(sum(penalties))
-    return m, S1, S2, SG, OFF, FULL, work
+    return m, S1, S2, SG, OFF, FULL, XV, work
 
 
 def solve(req: dict[str, Any]) -> dict[str, Any]:
     time_limit = float(req.get("timeLimit", 15))
-    model, S1, S2, SG, OFF, FULL, work = _build(req)
+    model, S1, S2, SG, OFF, FULL, XV, work = _build(req)
     solver = cp_model.CpSolver()
     solver.parameters.max_time_in_seconds = time_limit
     solver.parameters.num_search_workers = 8
@@ -227,7 +326,8 @@ def solve(req: dict[str, Any]) -> dict[str, Any]:
             elif e["fixed"]:
                 row.append("FULL")
             else:
-                row.append("S1" if solver.Value(S1[eid, i]) else "SG" if solver.Value(SG[eid, i]) else "S2")
+                special = next((k for k, table in XV.items() if solver.Value(table[eid, i])), None)
+                row.append(special or "S1" if special or solver.Value(S1[eid, i]) else "SG" if solver.Value(SG[eid, i]) else "S2")
         cells[str(eid)] = row
     return {
         "status": "OPTIMAL" if status == cp_model.OPTIMAL else "FEASIBLE",
@@ -240,6 +340,8 @@ def solve(req: dict[str, Any]) -> dict[str, Any]:
 def _diagnose(req: dict[str, Any], time_limit: float) -> list[str]:
     """Cari kelompok aturan yang membuat roster mustahil, dengan melonggarkannya satu per satu."""
     checks = [
+        ("separate", "Kelompok yang tidak boleh satu shift tidak bisa dipisah setiap hari (anggota terlalu banyak dibanding jumlah shift, atau aturan harinya memaksa shift yang sama)."),
+        ("extra", "Jumlah orang di shift khusus (mis. Shift Malam) tidak bisa dipenuhi setiap hari (kurang orang yang boleh di shift itu)."),
         ("short_rest", "Aturan pulang malam → besok masuk pagi tidak bisa dipenuhi untuk semua orang di periode ini."),
         ("off_cap", "Jumlah orang Off per hari tidak bisa dibuat rata (terlalu banyak yang hanya boleh Off di hari yang sama)."),
         ("staffing", "Jumlah orang Shift 1 dan Shift Siang per hari tidak bisa dipenuhi setiap hari (kurang orang yang boleh di shift itu)."),

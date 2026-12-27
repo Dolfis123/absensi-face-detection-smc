@@ -1,3 +1,5 @@
+import { loadShifts } from './shiftService';
+import { addDays, hhmmToMinutes, isOvernight } from '../utils/time';
 import { Attendance, AttendanceIssue, AuditLog, EmployeeSchedule, isAttendee, SlotType, User, sequelize } from '../models';
 import { AUDIT_TOKEN } from '../utils/audit';
 import { HttpError } from '../utils/http';
@@ -71,6 +73,9 @@ export async function applyCorrection(input: CorrectionInput) {
         if (!schedule) throw new HttpError(400, 'Karyawan tidak memiliki jadwal pada tanggal tersebut');
         if (schedule.shiftId === null) throw new HttpError(400, 'Karyawan dijadwalkan Off pada tanggal tersebut. Ubah roster dulu bila ia ternyata masuk.');
         const localTime = `${input.time}:00`;
+        // Absen Pulang shift malam (mis. 18:00–00:00) jatuh di tanggal kalender berikutnya
+        const shift = (await loadShifts()).get(schedule.shiftId);
+        const nextDay = !!shift && isOvernight(shift) && input.slotType === 'PULANG' && hhmmToMinutes(input.time) < hhmmToMinutes(shift.startTime);
         const created = await Attendance.create(
           {
             userId: input.userId,
@@ -78,7 +83,7 @@ export async function applyCorrection(input: CorrectionInput) {
             date: input.date,
             slotType: input.slotType,
             status: input.status ?? 'TEPAT_WAKTU',
-            recordedAt: new Date(`${input.date}T${localTime}+09:00`),
+            recordedAt: new Date(`${nextDay ? addDays(input.date, 1) : input.date}T${localTime}+09:00`),
             localTime,
             latitude: null,
             longitude: null,

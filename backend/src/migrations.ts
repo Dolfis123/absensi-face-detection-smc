@@ -11,6 +11,21 @@ import { addDays, hhmmToMinutes, minutesToHhmm, witNow } from './utils/time';
  */
 const MIGRATIONS: { id: string; up: () => Promise<void> }[] = [
   {
+    // Warna, singkatan, dan status aktif tiap shift. HARUS paling awal: migrasi di bawah membaca tabel shifts lewat model.
+    // Tidak menyentuh tabel users / data wajah.
+    id: '2026-12-27-shift-warna-singkatan-aktif',
+    async up() {
+      const cols = await sequelize.query<{ name: string }>(
+        "SELECT COLUMN_NAME AS name FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'shifts'",
+        { type: QueryTypes.SELECT },
+      );
+      const has = new Set(cols.map((c) => c.name));
+      if (!has.has('color')) await sequelize.query('ALTER TABLE shifts ADD COLUMN color VARCHAR(7) NULL');
+      if (!has.has('short_label')) await sequelize.query('ALTER TABLE shifts ADD COLUMN short_label VARCHAR(6) NULL');
+      if (!has.has('active')) await sequelize.query('ALTER TABLE shifts ADD COLUMN active TINYINT(1) NOT NULL DEFAULT 1');
+    },
+  },
+  {
     // Jam kerja tanpa istirahat (SOP baru): Shift 1 08.30–15.30, Shift Siang 14.00–21.00,
     // Shift 2 16.00–22.30, Shift Penuh 08.30–22.30. Absen masuk dibuka 30 menit sebelum mulai,
     // absen pulang dibuka saat selesai s.d. 30 menit sesudahnya. Istirahat bergantian dimatikan.

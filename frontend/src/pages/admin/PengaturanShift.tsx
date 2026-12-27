@@ -2,9 +2,9 @@ import { useEffect, useState } from 'react';
 import { useLoad } from '../../components/attendance';
 import { useFeedback } from '../../components/feedback';
 import { Icon } from '../../components/icons';
-import { Alert, Avatar, Button, Card, cx, Empty, Field, Input, Loading, PageHeader } from '../../components/ui';
+import { Alert, Avatar, Button, Card, cx, Empty, Field, Input, Loading, Modal, PageHeader } from '../../components/ui';
 import { api, BreakConfig, errMsg, Shift, SlotType } from '../../lib/api';
-import { SLOT_LABEL } from '../../lib/format';
+import { shiftColor, shiftShort, shiftSpan, shiftStyle, SLOT_LABEL } from '../../lib/format';
 
 interface SlotDraft {
   type: SlotType;
@@ -18,6 +18,11 @@ interface ShiftDraft {
   break: BreakConfig;
   /** null = ikuti toleransi umum */
   lateToleranceMin: number | null;
+  /** Tampilan di jadwal */
+  name: string;
+  shortLabel: string;
+  color: string;
+  active: boolean;
 }
 
 const DEFAULT_BREAK: BreakConfig = { enabled: false, windowStart: '12:00', windowEnd: '14:00', maxMinutes: 60, toleranceMinutes: 15 };
@@ -25,7 +30,7 @@ interface ChangeLog {
   id: number;
   target: string;
   before: { minutes?: number } & Partial<ShiftDraft>;
-  after: { minutes?: number; roster?: string[] } & Partial<ShiftDraft>;
+  after: { minutes?: number; roster?: string[]; notes?: string[] } & Partial<ShiftDraft>;
   createdAt: string;
   actor?: { fullName: string };
 }
@@ -50,6 +55,10 @@ const toDraft = (s: Shift): ShiftDraft => ({
       }
     : DEFAULT_BREAK,
   lateToleranceMin: s.lateToleranceMin ?? null,
+  name: s.name,
+  shortLabel: s.shortLabel ?? shiftShort(s),
+  color: shiftColor(s),
+  active: s.active !== false,
 });
 const hhmmOf = (m: number) => `${String(Math.floor(m / 60) % 24).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`;
 const fmtMinutes = (m: number) => (m % 60 === 0 && m ? `${m / 60} jam` : `${m} menit`);
@@ -58,15 +67,23 @@ const fmtMinutes = (m: number) => (m % 60 === 0 && m ? `${m / 60} jam` : `${m} m
 function Timeline({ draft, tolerance }: { draft: ShiftDraft; tolerance: number }) {
   const b = draft.break.enabled ? draft.break : null;
   const breakReturnBy = b ? toMin(b.windowEnd) + b.maxMinutes + b.toleranceMinutes : 0;
+  // Shift yang melewati tengah malam: jam selesai & Absen Pulang digambar di hari berikutnya (≥ 24:00)
+  const span = shiftSpan(draft);
+  const win = (s: SlotDraft) => {
+    const start = toMin(s.windowStart) + (s.type === 'PULANG' && span.end >= 1440 && toMin(s.windowStart) < span.start ? 1440 : 0);
+    let end = toMin(s.windowEnd);
+    while (end < start) end += 1440;
+    return { start, end };
+  };
   const points = [
-    toMin(draft.startTime),
-    toMin(draft.endTime),
-    ...draft.slots.flatMap((s) => [toMin(s.windowStart), toMin(s.windowEnd)]),
+    span.start,
+    span.end,
+    ...draft.slots.flatMap((s) => [win(s).start, win(s).end]),
     ...(b ? [toMin(b.windowStart), breakReturnBy] : []),
   ];
   const lo = Math.max(0, Math.floor(Math.min(...points) / 60) * 60 - 60);
   const masuk = draft.slots.find((s) => s.type === 'MASUK');
-  const hi = Math.min(24 * 60, Math.ceil(Math.max(...points, masuk ? toMin(masuk.windowEnd) + tolerance : 0) / 60) * 60 + 60);
+  const hi = Math.min(span.end >= 1440 ? 48 * 60 : 24 * 60, Math.ceil(Math.max(...points, masuk ? toMin(masuk.windowEnd) + tolerance : 0) / 60) * 60 + 60);
   const pct = (m: number) => `${((m - lo) / (hi - lo)) * 100}%`;
   const width = (a: number, b: number) => `${(Math.max(0, b - a) / (hi - lo)) * 100}%`;
   const ticks: number[] = [];
@@ -77,14 +94,14 @@ function Timeline({ draft, tolerance }: { draft: ShiftDraft; tolerance: number }
       <div className="relative h-16 rounded-xl bg-slate-50 ring-1 ring-slate-200">
         <div
           className="absolute top-2 h-3 rounded-full bg-brand-200"
-          style={{ left: pct(toMin(draft.startTime)), width: width(toMin(draft.startTime), toMin(draft.endTime)) }}
+          style={{ left: pct(span.start), width: width(span.start, span.end) }}
           title={`Jam kerja ${draft.startTime}–${draft.endTime}`}
         />
         {draft.slots.map((s) => (
           <div key={s.type}>
             <div
               className="absolute top-7 h-6 rounded-md bg-emerald-500"
-              style={{ left: pct(toMin(s.windowStart)), width: width(toMin(s.windowStart), toMin(s.windowEnd)), minWidth: 4 }}
+              style={{ left: pct(win(s).start), width: width(win(s).start, win(s).end), minWidth: 4 }}
               title={`Absen ${SLOT_LABEL[s.type]} ${s.windowStart}–${s.windowEnd}`}
             />
             {s.type === 'MASUK' && tolerance > 0 && (
@@ -114,7 +131,7 @@ function Timeline({ draft, tolerance }: { draft: ShiftDraft; tolerance: number }
       <div className="relative mt-1 h-4 text-[10px] text-slate-400">
         {ticks.map((t) => (
           <span key={t} className="absolute -translate-x-1/2" style={{ left: pct(t) }}>
-            {String(Math.floor(t / 60)).padStart(2, '0')}:00
+            {String(Math.floor(t / 60) % 24).padStart(2, '0')}:00
           </span>
         ))}
       </div>
@@ -201,7 +218,7 @@ function ShiftEditor({ shift, tolerance: globalTolerance, onSaved }: { shift: Sh
     setSaving(true);
     setError(null);
     try {
-      await api.put(`/admin/shifts/${shift.id}`, draft);
+      await api.put(`/admin/shifts/${shift.id}`, { ...draft, shortLabel: draft.shortLabel.trim() || null });
       toast(`Jam ${shift.name} tersimpan dan langsung berlaku.`);
       onSaved();
     } catch (e) {
@@ -211,19 +228,24 @@ function ShiftEditor({ shift, tolerance: globalTolerance, onSaved }: { shift: Sh
     }
   }
 
-  const workHours = (toMin(draft.endTime) - toMin(draft.startTime)) / 60;
+  const hours = shiftSpan(draft);
+  const workHours = (hours.end - hours.start) / 60;
 
   return (
     <Card
       title={
         <span className="flex items-center gap-2">
+          <span className="flex h-6 min-w-12 items-center justify-center rounded px-1.5 text-[11px] font-extrabold" style={shiftStyle({ code: shift.code, color: draft.color })}>
+            {draft.shortLabel || shiftShort({ ...shift, name: draft.name, shortLabel: null })}
+          </span>
           {shift.name}
+          {!draft.active && <span className="rounded-full bg-slate-200 px-2 py-0.5 text-xs font-medium text-slate-600">Nonaktif</span>}
           <span className="rounded-full bg-slate-100 px-2 py-0.5 text-xs font-medium text-slate-500">
             {draft.slots.length + (draft.break.enabled ? 2 : 0)}x absen
           </span>
         </span>
       }
-      subtitle={workHours > 0 ? `${workHours % 1 ? workHours.toFixed(1) : workHours} jam kerja` : undefined}
+      subtitle={workHours > 0 ? `${workHours % 1 ? workHours.toFixed(1) : workHours} jam kerja${hours.end >= 1440 ? ' · selesai lewat tengah malam' : ''}` : undefined}
       actions={
         dirty ? (
           <div className="flex gap-2">
@@ -241,6 +263,21 @@ function ShiftEditor({ shift, tolerance: globalTolerance, onSaved }: { shift: Sh
     >
       <div className="space-y-5">
         {error && <Alert>{error}</Alert>}
+        <div className="grid grid-cols-[1fr_8rem] gap-3">
+          <Field label="Nama shift">
+            <Input value={draft.name} maxLength={50} onChange={(e) => setDraft({ ...draft, name: e.target.value })} />
+          </Field>
+          <Field label="Singkatan">
+            <Input value={draft.shortLabel} maxLength={6} onChange={(e) => setDraft({ ...draft, shortLabel: e.target.value.toUpperCase() })} />
+          </Field>
+        </div>
+        <ColorField value={draft.color} onChange={(color) => setDraft({ ...draft, color })} />
+        {!['SHIFT_1', 'SHIFT_2'].includes(shift.code) && (
+          <label className="flex items-center gap-2 text-sm">
+            <input type="checkbox" checked={draft.active} onChange={(e) => setDraft({ ...draft, active: e.target.checked })} />
+            Aktif (bisa dipilih di roster)
+          </label>
+        )}
         <div className="grid grid-cols-2 gap-3 sm:max-w-sm">
           <Field label="Jam mulai kerja">
             <Input type="time" value={draft.startTime} onChange={(e) => e.target.value && setDraft({ ...draft, startTime: e.target.value })} />
@@ -288,6 +325,95 @@ function ShiftEditor({ shift, tolerance: globalTolerance, onSaved }: { shift: Sh
         <Timeline draft={draft} tolerance={tolerance} />
       </div>
     </Card>
+  );
+}
+
+const PALETTE = ['#FACC15', '#F97316', '#84CC16', '#15803D', '#0D9488', '#0EA5E9', '#1D4ED8', '#7C3AED', '#EC4899', '#92400E', '#475569', '#111827'];
+/** Warna shift di jadwal: pilihan cepat + warna bebas. Merah tidak ditawarkan karena dipakai untuk OFF. */
+function ColorField({ value, onChange }: { value: string; onChange: (v: string) => void }) {
+  return (
+    <Field label="Warna di jadwal">
+      <div className="flex flex-wrap items-center gap-1">
+        {PALETTE.map((c) => (
+          <button
+            key={c}
+            type="button"
+            title={c}
+            aria-label={`Warna ${c}`}
+            onClick={() => onChange(c)}
+            style={{ backgroundColor: c }}
+            className={cx('h-7 w-7 rounded-md', value.toUpperCase() === c && 'ring-2 ring-slate-900 ring-offset-2')}
+          />
+        ))}
+        <input type="color" value={value} onChange={(e) => onChange(e.target.value.toUpperCase())} className="h-7 w-9 cursor-pointer" title="Warna lain" aria-label="Warna lain" />
+      </div>
+    </Field>
+  );
+}
+
+/** Formulir shift baru; jendela absen dibuat otomatis lalu bisa diubah di kartunya. */
+function NewShift({ open, used, onClose, onSaved }: { open: boolean; used: string[]; onClose: () => void; onSaved: () => void }) {
+  const { toast } = useFeedback();
+  const blank = { name: '', shortLabel: '', color: PALETTE.find((c) => !used.includes(c)) ?? '#F97316', startTime: '18:00', endTime: '00:00' };
+  const [form, setForm] = useState(blank);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => {
+    if (open) {
+      setForm(blank);
+      setError(null);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open]);
+  const span = shiftSpan(form);
+  async function save() {
+    setSaving(true);
+    setError(null);
+    try {
+      await api.post('/admin/shifts', { ...form, shortLabel: form.shortLabel.trim() || null });
+      toast(`${form.name} dibuat. Atur jumlah orangnya di Roster Otomatis.`);
+      onSaved();
+      onClose();
+    } catch (e) {
+      setError(errMsg(e));
+    } finally {
+      setSaving(false);
+    }
+  }
+  return (
+    <Modal open={open} title="Tambah shift baru" onClose={onClose}>
+      <div className="space-y-4">
+        {error && <Alert>{error}</Alert>}
+        <div className="grid grid-cols-[1fr_8rem] gap-3">
+          <Field label="Nama shift">
+            <Input value={form.name} maxLength={50} placeholder="mis. Shift Dini Hari" onChange={(e) => setForm({ ...form, name: e.target.value })} />
+          </Field>
+          <Field label="Singkatan">
+            <Input value={form.shortLabel} maxLength={6} placeholder="DINI" onChange={(e) => setForm({ ...form, shortLabel: e.target.value.toUpperCase() })} />
+          </Field>
+        </div>
+        <ColorField value={form.color} onChange={(color) => setForm({ ...form, color })} />
+        <div className="grid grid-cols-2 gap-3">
+          <Field label="Jam mulai kerja">
+            <Input type="time" value={form.startTime} onChange={(e) => e.target.value && setForm({ ...form, startTime: e.target.value })} />
+          </Field>
+          <Field label="Jam selesai kerja">
+            <Input type="time" value={form.endTime} onChange={(e) => e.target.value && setForm({ ...form, endTime: e.target.value })} />
+          </Field>
+        </div>
+        <p className="text-xs text-slate-500">
+          {(span.end - span.start) / 60} jam kerja{span.end >= 1440 ? ', selesai lewat tengah malam (dihitung ke tanggal mulai)' : ''}. Absen Masuk dibuka 30 menit sebelum mulai, Absen Pulang 30 menit setelah selesai; keduanya bisa diubah sesudah dibuat.
+        </p>
+        <div className="flex justify-end gap-2">
+          <Button variant="secondary" onClick={onClose}>
+            Batal
+          </Button>
+          <Button onClick={save} loading={saving} disabled={form.name.trim().length < 3}>
+            Buat Shift
+          </Button>
+        </div>
+      </div>
+    </Modal>
   );
 }
 
@@ -390,8 +516,12 @@ function ToleranceCard({ value, onSaved }: { value: number; onSaved: () => void 
 
 function describe(log: ChangeLog) {
   if (log.after.roster) return log.after.roster.join(' · ');
+  if (log.after.notes) return log.after.notes.join(' · ');
   if (log.before.minutes !== undefined) return `${fmtMinutes(log.before.minutes)} → ${fmtMinutes(log.after.minutes ?? 0)}`;
   const parts: string[] = [];
+  if (log.after.name && log.before.name && log.before.name !== log.after.name) parts.push(`Nama ${log.before.name} → ${log.after.name}`);
+  if (log.after.color && log.before.color && log.before.color !== log.after.color) parts.push(`Warna ${log.before.color} → ${log.after.color}`);
+  if (log.after.active !== undefined && log.before.active !== undefined && log.before.active !== log.after.active) parts.push(log.after.active ? 'Diaktifkan' : 'Dinonaktifkan');
   if (log.before.startTime !== log.after.startTime || log.before.endTime !== log.after.endTime) {
     parts.push(`Jam kerja ${log.before.startTime}–${log.before.endTime} → ${log.after.startTime}–${log.after.endTime}`);
   }
@@ -416,14 +546,21 @@ function describe(log: ChangeLog) {
 }
 
 export default function PengaturanShift() {
+  const [adding, setAdding] = useState(false);
   const { data, error, loading, reload } = useLoad(() => api.get<SettingsResponse>('/admin/shift-settings'));
 
   return (
     <>
       <PageHeader
         title="Pengaturan Shift"
-        subtitle="Atur jam kerja, jendela absen, dan toleransi terlambat. Perubahan langsung berlaku untuk absen berikutnya."
+        subtitle="Atur nama, warna, jam kerja, jendela absen, dan toleransi terlambat. Perubahan langsung berlaku untuk absen berikutnya."
+        actions={
+          <Button icon="plus" onClick={() => setAdding(true)}>
+            Tambah Shift
+          </Button>
+        }
       />
+      <NewShift open={adding} used={(data?.shifts ?? []).map((s) => shiftColor(s).toUpperCase())} onClose={() => setAdding(false)} onSaved={reload} />
       {error && <Alert>{error}</Alert>}
       {loading && !data ? (
         <Loading />
@@ -431,8 +568,8 @@ export default function PengaturanShift() {
         data && (
           <div className="space-y-6">
             <Alert kind="info">
-              Data absen yang sudah tercatat tidak berubah. Jendela absen tidak boleh saling tumpang tindih dan semua jam berada di hari yang sama (tidak
-              melewati 24:00). Absen Masuk & Pulang selalu ada; istirahat bergantian bisa diaktifkan per shift.
+              Data absen yang sudah tercatat tidak berubah. Jendela absen tidak boleh saling tumpang tindih. Shift boleh selesai lewat tengah malam
+              (mis. 18:00–00:00): Absen Pulangnya tetap dihitung ke tanggal mulai shift. Absen Masuk & Pulang selalu ada; istirahat bergantian bisa diaktifkan per shift.
             </Alert>
             <ToleranceCard value={data.lateToleranceMinutes} onSaved={reload} />
             <div className="grid gap-6 xl:grid-cols-2">

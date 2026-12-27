@@ -2,9 +2,9 @@ import { useEffect, useState } from 'react';
 import { useLoad } from '../../components/attendance';
 import { useFeedback } from '../../components/feedback';
 import { Alert, Button, Card, Empty, Field, Input, Loading, PageHeader, PersonCell, Select, Table, Td, Th } from '../../components/ui';
-import { api, errMsg } from '../../lib/api';
+import { api, ApiError, errMsg } from '../../lib/api';
 import { useAuth } from '../../lib/auth';
-import { addDays, fmtDate, todayWIT } from '../../lib/format';
+import { addDays, fmtDate, shiftSpan, todayWIT } from '../../lib/format';
 
 interface Person {
   userId: number;
@@ -91,22 +91,21 @@ export default function ShiftTambahan() {
   );
   const worker = people?.find((w) => String(w.userId) === userId);
   // Dobel yang jamnya bertabrakan dengan shift sendiri = lanjut sebagian shift (dibayar nominal tetap, mis. Rp 50.000)
-  const toMin = (t: string) => Number(t.slice(0, 2)) * 60 + Number(t.slice(3, 5));
   const own = opts.data?.shifts.find((s) => s.id === worker?.shiftId);
   const tgt = opts.data?.shifts.find((s) => String(s.id) === shiftId);
-  const partial = kind === 'DOBEL' && !!own && !!tgt && Math.min(toMin(own.endTime), toMin(tgt.endTime)) - Math.max(toMin(own.startTime), toMin(tgt.startTime)) > 0;
-  const extraHours = own && tgt ? Math.max(0, toMin(tgt.endTime) - Math.max(toMin(own.endTime), toMin(tgt.startTime))) / 60 : 0;
+  const partial = kind === 'DOBEL' && !!own && !!tgt && Math.min(shiftSpan(own).end, shiftSpan(tgt).end) - Math.max(shiftSpan(own).start, shiftSpan(tgt).start) > 0;
+  const extraHours = own && tgt ? Math.max(0, shiftSpan(tgt).end - Math.max(shiftSpan(own).end, shiftSpan(tgt).start)) / 60 : 0;
   // Shift tambahan tidak boleh sama dengan shift petugas itu sendiri hari itu
   useEffect(() => {
     if (worker && shiftId === String(worker.shiftId)) setShiftId('');
   }, [worker, shiftId]);
 
-  async function save() {
+  async function save(force = false) {
     if (!userId || !shiftId) return toast('Pilih petugas dan shiftnya', 'error');
     setSaving(true);
     try {
       if (kind === 'PINDAH') {
-        const r = await api.post<{ from: string; to: string }>('/extra-shifts/move', { userId: Number(userId), shiftId: Number(shiftId), note: note || undefined });
+        const r = await api.post<{ from: string; to: string }>('/extra-shifts/move', { userId: Number(userId), shiftId: Number(shiftId), note: note || undefined, force });
         toast(`${worker?.fullName ?? ''} dipindah ${r.from} → ${r.to} hari ini. Ia bisa langsung absen di ${r.to}.`);
         setUserId('');
         setShiftId('');
@@ -129,7 +128,11 @@ export default function ShiftTambahan() {
       setNote('');
       list.reload();
     } catch (e) {
-      toast(errMsg(e), 'error');
+      const clashes = e instanceof ApiError ? (e.details?.clashes as string[] | undefined) : undefined;
+      if (clashes?.length) {
+        const ok = await confirm({ title: 'Petugas ini tidak boleh satu shift', message: `${clashes.join('; ')}. Tetap pindahkan?`, confirmLabel: 'Tetap Pindahkan', danger: true });
+        if (ok) return void save(true);
+      } else toast(errMsg(e), 'error');
     } finally {
       setSaving(false);
     }
@@ -277,7 +280,7 @@ export default function ShiftTambahan() {
                   )}
                 </Alert>
               )}
-              <Button className="w-full" icon="plus" loading={saving} disabled={!userId || !shiftId} onClick={save}>
+              <Button className="w-full" icon="plus" loading={saving} disabled={!userId || !shiftId} onClick={() => save()}>
                 {kind === 'PINDAH' ? 'Pindahkan Shift Hari Ini' : 'Simpan Shift Tambahan'}
               </Button>
               {(people ?? []).length === 0 && (

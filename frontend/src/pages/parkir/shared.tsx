@@ -44,6 +44,11 @@ const STATUS_CLS: Record<string, string> = {
   BARU: 'bg-amber-100 text-amber-800',
   DITINDAKLANJUTI: 'bg-sky-100 text-sky-800',
   SELESAI: 'bg-emerald-100 text-emerald-800',
+  DISERAHKAN: 'bg-amber-100 text-amber-800',
+  DITOLAK: 'bg-rose-100 text-rose-800',
+  BATAL: 'bg-slate-200 text-slate-700',
+  DIHITUNG: 'bg-sky-100 text-sky-800',
+  DISETOR: 'bg-emerald-100 text-emerald-800',
 };
 const STATUS_TEXT: Record<string, string> = {
   MENUNGGU: 'Menunggu',
@@ -53,6 +58,11 @@ const STATUS_TEXT: Record<string, string> = {
   BARU: 'Baru',
   DITINDAKLANJUTI: 'Ditindaklanjuti',
   SELESAI: 'Selesai',
+  DISERAHKAN: 'Menunggu diterima penjaga',
+  DITOLAK: 'Ditolak penjaga',
+  BATAL: 'Dibatalkan',
+  DIHITUNG: 'Sudah dihitung',
+  DISETOR: 'Disetor ke kantor',
 };
 export const StatusPill = ({ status }: { status: string }) => <Badge className={STATUS_CLS[status] ?? 'bg-slate-100 text-slate-700'}>{STATUS_TEXT[status] ?? status}</Badge>;
 

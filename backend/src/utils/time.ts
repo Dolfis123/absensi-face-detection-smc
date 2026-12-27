@@ -30,6 +30,20 @@ export const hhmmToMinutes = (hhmm: string) => {
 export const minutesToHhmm = (min: number) =>
   `${String(Math.floor(min / 60)).padStart(2, '0')}:${String(min % 60).padStart(2, '0')}`;
 
+const DAY_MIN = 24 * 60;
+
+/** Rentang jam kerja dalam menit sejak 00:00 tanggal jadwal. Selesai ≤ mulai = selesai besoknya (mis. 18:00–00:00 → 1080–1440). */
+export function shiftSpan(s: { startTime: string; endTime: string }) {
+  const start = hhmmToMinutes(s.startTime);
+  const end = hhmmToMinutes(s.endTime);
+  return { start, end: end <= start ? end + DAY_MIN : end };
+}
+export const isOvernight = (s: { startTime: string; endTime: string }) => shiftSpan(s).end >= DAY_MIN;
+
+/** Menit yang sudah berjalan sejak 00:00 WIT tanggal `date` (besok pagi = 1440 + menit; tanggal depan = negatif). */
+export const minutesSince = (date: string, now: Pick<WitNow, 'date' | 'minutes'>) =>
+  ((Date.parse(`${now.date}T00:00:00Z`) - Date.parse(`${date}T00:00:00Z`)) / 86_400_000) * DAY_MIN + now.minutes;
+
 export function addDays(date: string, days: number): string {
   const d = new Date(`${date}T00:00:00Z`);
   d.setUTCDate(d.getUTCDate() + days);

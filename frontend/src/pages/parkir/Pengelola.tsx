@@ -5,10 +5,11 @@ import { Alert, Button, Card, cx, Empty, Field, Input, Loading, Modal, PageHeade
 import { api, errMsg, openProtectedFile } from '../../lib/api';
 import { useAuth } from '../../lib/auth';
 import { addDays, fmtDate, todayWIT } from '../../lib/format';
-import { DepositRow, HandoverRow, hourLabel, HourlyRow, IncidentRow, mismatchText, Mismatch, ParkingSettings, rupiah, setParkingSettingsCache, useParkingSettings } from '../../lib/parking';
+import { DepositRow, HandoutAccess, HandoverRow, hourLabel, HourlyRow, IncidentRow, mismatchText, Mismatch, ParkingSettings, rupiah, setParkingSettingsCache, useParkingSettings } from '../../lib/parking';
+import { KarcisSaya, KelolaKarcis } from './Karcis';
 import { Detail, IncidentForm, IncidentList, NumField, StatusPill, Tabs } from './shared';
 
-type Tab = 'ringkasan' | 'stok' | 'setoran' | 'serah' | 'kejadian' | 'pengaturan';
+type Tab = 'ringkasan' | 'karcis' | 'terima' | 'stok' | 'setoran' | 'serah' | 'kejadian' | 'pengaturan';
 
 /** Halaman Koordinator & Super Admin untuk operasional parkir. */
 export default function OperasionalPengelola() {
@@ -16,6 +17,7 @@ export default function OperasionalPengelola() {
   const settings = useParkingSettings();
   const isAdmin = user?.role === 'SUPER_ADMIN';
   const { data: pending } = useLoad(() => api.get<{ deposits: number; handovers: number; incidents: number }>('/parking/pending').catch(() => null));
+  const access = useLoad(() => api.get<HandoutAccess>('/parking/handouts/access').catch(() => null));
   const [tab, setTab] = useState<Tab>('ringkasan');
   if (!settings) return <Loading />;
   // Super Admin melihat semua tab supaya bisa menyiapkan & mencoba sebelum modul diaktifkan
@@ -25,16 +27,19 @@ export default function OperasionalPengelola() {
     ...(karcis
       ? ([
           { key: 'ringkasan', label: 'Ringkasan Harian' },
+          { key: 'karcis', label: 'Penyerahan Karcis' },
+          // Koordinator menjaga pintu masuk di pagi hari, jadi ia juga menerima karcis
+          ...(isAdmin ? [] : [{ key: 'terima' as const, label: 'Karcis Saya', count: access.data?.waiting }]),
           { key: 'stok', label: 'Stok Karcis' },
           { key: 'setoran', label: 'Setoran', count: pending?.deposits },
           { key: 'serah', label: 'Serah Terima', count: pending?.handovers },
-        ] as const)
+        ] satisfies { key: Tab; label: string; count?: number }[])
       : []),
     ...(kejadian ? ([{ key: 'kejadian', label: 'Kejadian', count: pending?.incidents }] as const) : []),
     ...(isAdmin ? ([{ key: 'pengaturan', label: 'Pengaturan' }] as const) : []),
   ];
   if (tabs.length === 0) return <Alert kind="info">Fitur operasional parkir belum diaktifkan oleh Super Admin.</Alert>;
-  const active = tabs.some((t) => t.key === tab) ? tab : tabs[0].key;
+  const active = tabs.find((t) => t.key === tab)?.key ?? tabs[0].key;
   return (
     <>
       <PageHeader title="Karcis & Kejadian" subtitle="Laporan per jam, stok karcis, setoran, serah terima shift, dan laporan kejadian" />
@@ -45,6 +50,8 @@ export default function OperasionalPengelola() {
       )}
       <Tabs tabs={[...tabs]} value={active} onChange={setTab} />
       {active === 'ringkasan' && <Ringkasan />}
+      {active === 'karcis' && <KelolaKarcis />}
+      {active === 'terima' && <KarcisSaya onChanged={access.reload} />}
       {active === 'stok' && <Stok />}
       {active === 'setoran' && <SetoranReview />}
       {active === 'serah' && <SerahReview />}
@@ -246,7 +253,7 @@ function Ringkasan() {
 
 // ─────────── Stok karcis ───────────
 interface StockResponse {
-  stock: { type: 'MOBIL' | 'MOTOR'; received: number; used: number; voided: number; remaining: number }[];
+  stock: { type: 'MOBIL' | 'MOTOR'; received: number; used: number; voided: number; withGuards: number; remaining: number }[];
   batches: { id: number; type: string; serialFrom: number; serialTo: number; count: number; receivedDate: string; note: string | null; recordedBy: string }[];
   voids: { id: number; type: string; serial: string; reason: string; date: string; note: string | null; reportedBy: string }[];
 }
@@ -294,6 +301,7 @@ function Stok() {
               <div>
                 <div className="text-xs text-slate-500">Perkiraan sisa</div>
                 <div className={cx('text-lg font-bold', s.remaining < 0 ? 'text-rose-600' : 'text-emerald-700')}>{s.remaining}</div>
+                {s.withGuards > 0 && <div className="text-xs text-slate-500">{s.withGuards} di penjaga</div>}
               </div>
             </div>
           </Card>
@@ -656,6 +664,9 @@ function Pengaturan({ current }: { current: ParkingSettings }) {
             <NumField label="Kapasitas lot mobil" value={form.carLots} onChange={(n) => setForm({ ...form, carLots: n })} />
             <NumField label="Kapasitas lot motor" value={form.motorLots} onChange={(n) => setForm({ ...form, motorLots: n })} />
           </div>
+          <Field label="Mulai penarikan karcis" hint="Petugas baru melihat menu karcis sejak tanggal ini. Penanggung jawab karcis dan Koordinator bisa menyiapkan lebih dulu setelah modul diaktifkan.">
+            <Input type="date" value={form.startDate} onChange={(e) => e.target.value && setForm({ ...form, startDate: e.target.value })} />
+          </Field>
           <Field label="Karcis diterbitkan saat" hint="Dasar pencocokan selisih: jumlah kendaraan masuk (atau keluar) harus sama dengan karcis">
             <Select value={form.ticketAt} onChange={(e) => setForm({ ...form, ticketAt: e.target.value as ParkingSettings['ticketAt'] })}>
               <option value="MASUK">Kendaraan masuk</option>

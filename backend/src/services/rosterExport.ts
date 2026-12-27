@@ -11,7 +11,8 @@ import { ATTENDEE_ROLES, EmployeeSchedule, Holiday, Shift, User } from '../model
 import { eachDate, witNow } from '../utils/time';
 import { fmtLongDate } from './pdfReport';
 import { getCoordinatorPost, getPosts, Post, RESERVE } from './placement';
-import { loadShifts, ShiftWithSlots, slotDeadline } from './shiftService';
+import { getParkingSettings } from './parking';
+import { loadShifts, shiftStyle, shiftSymbol, ShiftWithSlots, slotDeadline } from './shiftService';
 import { getTestAccountIds } from './testAccounts';
 
 const DAY_LONG = ['Minggu', 'Senin', 'Selasa', 'Rabu', 'Kamis', 'Jumat', 'Sabtu'];
@@ -40,6 +41,9 @@ const OUTLINED: Kind[] = ['HOLIDAY', 'EMPTY'];
 interface RosterCell {
   kind: Kind;
   text: string;
+  /** Shift & warnanya (hanya untuk sel yang berisi shift) */
+  shiftId?: number;
+  style?: { fill: string; ink: string };
   /** Kode pos penempatan, mis. "CK" atau "CAD" */
   post?: string | null;
 }
@@ -50,7 +54,9 @@ export interface RosterData {
   holidays: Map<string, string>;
   shifts: Shift[];
   rows: { id: number; name: string; coordinator: boolean; cells: RosterCell[] }[];
-  legend: { kind: Kind; symbol: string; meaning: string }[];
+  /** Shift yang dipakai di periode ini (urut jam mulai) untuk kolom jumlah & rekap */
+  used: { id: number; symbol: string; name: string; rotating: boolean }[];
+  legend: { kind: Kind; symbol: string; meaning: string; style?: { fill: string; ink: string } }[];
   /** Pos penempatan yang dipakai di periode ini (urut sesuai pengaturan), termasuk Cadangan bila ada */
   posts: Post[];
   org: OrgSettings;
@@ -62,7 +68,8 @@ export interface RosterData {
 }
 
 const kindOf = (s: Shift): Kind => (s.code === 'SHIFT_1' ? 'S1' : s.code === 'SHIFT_2' ? 'S2' : s.code === 'SHIFT_SIANG' ? 'SG' : s.code === 'SHIFT_PENUH' ? 'FULL' : 'OTHER');
-const symbolOf = (s: Shift) => (s.code === 'SHIFT_PENUH' ? 'PENUH' : s.code === 'SHIFT_SIANG' ? 'SIANG' : s.name.replace(/^Shift\s*/i, 'S').toUpperCase());
+const symbolOf = shiftSymbol;
+const styleOf = (c: { kind: Kind; style?: { fill: string; ink: string } }) => c.style ?? STYLE[c.kind];
 
 export async function loadRosterData(from: string, to: string): Promise<RosterData> {
   const dates = eachDate(from, to);
@@ -97,15 +104,16 @@ export async function loadRosterData(from: string, to: string): Promise<RosterDa
       if (!shift) return { kind: 'EMPTY', text: '—' };
       // Koordinator: pos pagi hanya sampai Shift 2 masuk, mis. "KM s/d 16.00"
       const post = u.role === 'KOORDINATOR' && s.post && handover ? `${s.post} s/d ${handover}` : s.post;
-      return { kind: kindOf(shift), text: symbolOf(shift), post };
+      return { kind: kindOf(shift), text: symbolOf(shift), shiftId: shift.id, style: shiftStyle(shift), post };
     }),
   }));
   const used = new Set(rows.flatMap((r) => r.cells.map((c) => c.text)));
+  const usedIds = new Set(rows.flatMap((r) => r.cells.map((c) => c.shiftId)));
+  const byStart = shifts.filter((s) => usedIds.has(s.id)).sort((a, b) => a.startTime.localeCompare(b.startTime) || a.id - b.id);
   const legend: RosterData['legend'] = [
-    ...shifts
-      .filter((s) => used.has(symbolOf(s)))
-      .map((s) => ({
+    ...byStart.map((s) => ({
         kind: kindOf(s),
+        style: shiftStyle(s),
         symbol: symbolOf(s),
         meaning: `${s.name} · ${s.startTime}–${s.endTime} WIT${s.code === 'SHIFT_PENUH' ? ' (Koordinator)' : ''}`,
       })),
@@ -115,10 +123,23 @@ export async function loadRosterData(from: string, to: string): Promise<RosterDa
   if (used.has('—')) legend.push({ kind: 'EMPTY', symbol: '—', meaning: 'Belum dijadwalkan, tanya Koordinator' });
   const usedPosts = new Set(rows.flatMap((r) => r.cells.map((c) => c.post?.split(' ')[0]).filter(Boolean)));
   const posts = [...postList.filter((p) => usedPosts.has(p.code)), ...(usedPosts.has(RESERVE.code) ? [RESERVE] : [])];
-  const notes = rosterNotes(shifts, coordinatorPost, handover, rows.find((x) => x.coordinator)?.name ?? null);
-  return { from, to, dates, holidays: holidayMap, shifts, rows, legend, posts, org, coordinatorPost, handover, notes };
+  const notes = rosterNotes(shifts.filter((s) => usedIds.has(s.id)), coordinatorPost, handover, rows.find((x) => x.coordinator)?.name ?? null);
+  const parking = await getParkingSettings();
+  if (to >= parking.startDate) notes.push(...closingNotes(posts).map((t) => `PINTU DITUTUP: ${t}`));
+  return { from, to, dates, holidays: holidayMap, shifts, used: byStart.map((s) => ({ id: s.id, symbol: symbolOf(s), name: s.name, rotating: s.code !== 'SHIFT_PENUH' })), rows, legend, posts, org, coordinatorPost, handover, notes };
 }
 
+/** Pos yang tutup lebih awal dan pintu penggantinya, mis. "CK tutup 22.00, kendaraan keluar lewat KK". */
+function closingNotes(posts: Post[]) {
+  return posts
+    .filter((p) => p.closeAt)
+    .map((p) => {
+      const other = posts.filter((x) => x.code !== p.code && !x.lot && x.name === p.name && (!x.closeAt || x.closeAt > p.closeAt!));
+      return `${p.name} ${p.area.replace(/\s*—.*$/, '')} (${p.code}) tutup jam ${p.closeAt!.replace(':', '.')}${other.length ? `; setelah itu lewat ${other.map((x) => `${x.name} ${x.area.replace(/\s*—.*$/, '')} (${x.code})`).join(' / ')}` : ''}.`;
+    });
+}
+
+const countShift = (cells: RosterCell[], id: number) => cells.filter((c) => c.shiftId === id).length;
 function counts(cells: RosterCell[]) {
   const c: Record<Kind, number> = { S1: 0, S2: 0, SG: 0, FULL: 0, OTHER: 0, OFF: 0, HOLIDAY: 0, EMPTY: 0 };
   for (const x of cells) c[x.kind]++;
@@ -127,9 +148,9 @@ function counts(cells: RosterCell[]) {
 
 /** Isi satu sel penuh dengan warnanya; OFF diberi garis silang agar tetap jelas saat dicetak hitam-putih. */
 let drawCellDoc: PDFKit.PDFDocument | null = null;
-function drawCell(kind: Kind, x: number, y: number, w: number, h: number) {
+function drawCell(kind: Kind, x: number, y: number, w: number, h: number, style = STYLE[kind]) {
   const doc = drawCellDoc!;
-  doc.rect(x, y, w, h).fill(STYLE[kind].fill);
+  doc.rect(x, y, w, h).fill(style.fill);
   if (OUTLINED.includes(kind)) doc.rect(x + 0.5, y + 0.5, w - 1, h - 1).lineWidth(0.6).strokeColor(kind === 'HOLIDAY' ? '#DC2626' : GRID).stroke();
   if (kind === 'OFF') {
     doc.save().lineWidth(0.9).strokeColor('#FFFFFF').opacity(0.55);
@@ -189,17 +210,20 @@ export function sendRosterPdf(res: Response, r: RosterData, generatedBy: string,
   };
 
   /** Kotak warna kecil untuk keterangan (sama persis dengan sel tabel). */
-  const swatch = (kind: Kind, symbol: string, x: number, y: number, w: number, h: number) => {
-    drawCell(kind, x, y, w, h);
-    doc.font('Helvetica-Bold').fontSize(9).fillColor(STYLE[kind].ink).text(symbol, x, y + h / 2 - 4, { width: w, align: 'center', lineBreak: false });
+  const swatch = (kind: Kind, symbol: string, x: number, y: number, w: number, h: number, style = STYLE[kind]) => {
+    drawCell(kind, x, y, w, h, style);
+    doc.font('Helvetica-Bold').fontSize(9).fillColor(style.ink).text(symbol, x, y + h / 2 - 4, { width: w, align: 'center', lineBreak: false });
   };
 
   /** Keterangan warna di atas tabel supaya langsung terbaca. Mengembalikan posisi y berikutnya. */
   const legendTop = (y: number) => {
-    const itemW = usable / r.legend.length;
+    const perRow = r.legend.length > 5 ? Math.ceil(r.legend.length / 2) : r.legend.length;
+    const itemW = usable / perRow;
+    const top = y;
     r.legend.forEach((l, i) => {
-      const x = MARGIN + i * itemW;
-      swatch(l.kind, l.symbol, x, y, 46, 18);
+      const x = MARGIN + (i % perRow) * itemW;
+      y = top + Math.floor(i / perRow) * 24;
+      swatch(l.kind, l.symbol, x, y, 46, 18, styleOf(l));
       doc.font('Helvetica').fontSize(8).fillColor(INK).text(l.meaning, x + 51, y + 1, { width: itemW - 56, height: 20, lineGap: -1 });
     });
     y += 24;
@@ -244,13 +268,13 @@ export function sendRosterPdf(res: Response, r: RosterData, generatedBy: string,
       week.forEach((_, i) => {
         const c = row.cells[start + i];
         const x = MARGIN + nameW + i * colW;
-        drawCell(c.kind, x, y, colW, rowH);
+        drawCell(c.kind, x, y, colW, rowH, styleOf(c));
         const big = Math.min(13, rowH * 0.5);
         if (c.post) {
-          doc.font('Helvetica-Bold').fontSize(big).fillColor(STYLE[c.kind].ink).text(c.text, x, y + rowH / 2 - big * 0.85, { width: colW, align: 'center', lineBreak: false });
+          doc.font('Helvetica-Bold').fontSize(big).fillColor(styleOf(c).ink).text(c.text, x, y + rowH / 2 - big * 0.85, { width: colW, align: 'center', lineBreak: false });
           doc.font('Helvetica').fontSize(6.5).text(c.post, x, y + rowH / 2 + big * 0.25, { width: colW, align: 'center', lineBreak: false });
         } else {
-          doc.font('Helvetica-Bold').fontSize(big).fillColor(STYLE[c.kind].ink).text(c.text, x, y + rowH / 2 - big * 0.38, { width: colW, align: 'center', lineBreak: false });
+          doc.font('Helvetica-Bold').fontSize(big).fillColor(styleOf(c).ink).text(c.text, x, y + rowH / 2 - big * 0.38, { width: colW, align: 'center', lineBreak: false });
         }
       });
       // Garis putih pemisah antar sel agar blok warna tetap terlihat per hari
@@ -266,12 +290,18 @@ export function sendRosterPdf(res: Response, r: RosterData, generatedBy: string,
     doc.rect(MARGIN, y, usable, 26).fill('#f1f5f9');
     doc.font('Helvetica-Bold').fontSize(8).fillColor(MUTED).text('JUMLAH ORANG', MARGIN + 6, y + 9);
     week.forEach((_, i) => {
-      const day = counts(r.rows.map((row) => row.cells[start + i]));
+      const cells = r.rows.map((row) => row.cells[start + i]);
+      const day = counts(cells);
+      const tally = (rotating: boolean) => r.used.filter((s) => s.rotating === rotating).map((s) => [s.symbol, countShift(cells, s.id)] as const).filter(([, n]) => n > 0).map(([t, n]) => `${t}: ${n}`);
       const x = MARGIN + nameW + i * colW;
       // Dua baris tetap: jumlah per shift rotasi, lalu Shift Penuh + Off (supaya tidak saling menimpa)
-      const parts = [day.S1 && `S1: ${day.S1}`, day.SG && `Siang: ${day.SG}`, day.S2 && `S2: ${day.S2}`].filter(Boolean).join('  ');
-      const second = [day.FULL && `Penuh: ${day.FULL}`, `Off: ${day.OFF}`].filter(Boolean).join('  ');
-      doc.font('Helvetica').fontSize(7.5).fillColor(INK).text(parts || '—', x, y + 4, { width: colW, align: 'center', lineBreak: false });
+      const parts = tally(true).join('  ');
+      const second = [...tally(false), `Off: ${day.OFF}`].join('  ');
+      doc.font('Helvetica').fontSize(7.5);
+      // Banyak jenis shift → huruf dikecilkan supaya muat di satu kolom
+      const wide = Math.max(doc.widthOfString(parts), doc.widthOfString(second));
+      if (wide > colW - 4) doc.fontSize(Math.max(4.5, (7.5 * (colW - 4)) / wide));
+      doc.fillColor(INK).text(parts || '—', x, y + 4, { width: colW, align: 'center', lineBreak: false });
       doc.fillColor(MUTED).text(second, x, y + 14, { width: colW, align: 'center', lineBreak: false });
     });
     y += 34;
@@ -308,14 +338,12 @@ export function sendRosterPdf(res: Response, r: RosterData, generatedBy: string,
   header('Rekap per Karyawan');
   const cols = [
     { label: 'No', w: 34 },
-    { label: 'Nama Karyawan', w: 250 },
-    { label: 'Shift 1', w: 70 },
-    { label: 'Siang', w: 70 },
-    { label: 'Shift 2', w: 70 },
-    { label: 'Shift Penuh', w: 80 },
-    { label: 'Off', w: 60 },
-    { label: 'Hari Off', w: usable - 634 },
+    { label: 'Nama Karyawan', w: 220 },
+    ...r.used.map((s) => ({ label: s.symbol, w: Math.min(70, 330 / r.used.length) })),
+    { label: 'Off', w: 50 },
   ];
+  cols.push({ label: 'Hari Off', w: usable - cols.reduce((a, c) => a + c.w, 0) });
+  const lastW = cols[cols.length - 1].w;
   let y = doc.y;
   const headerRow = () => {
     doc.rect(MARGIN, y, usable, 22).fill('#f1f5f9');
@@ -332,7 +360,7 @@ export function sendRosterPdf(res: Response, r: RosterData, generatedBy: string,
     const offDays = r.dates.filter((_, i) => row.cells[i].kind === 'OFF');
     const offText = offDays.map((d) => `${DAY_SHORT[weekday(d)]} ${ddmm(d)}`).join(', ') || '—';
     doc.font('Helvetica').fontSize(8);
-    const h = Math.max(18, doc.heightOfString(offText, { width: cols[7].w - 12 }) + 8);
+    const h = Math.max(18, doc.heightOfString(offText, { width: lastW - 12 }) + 8);
     if (y + h > doc.page.height - MARGIN - 20) {
       doc.addPage();
       header('Rekap per Karyawan (lanjutan)');
@@ -340,13 +368,13 @@ export function sendRosterPdf(res: Response, r: RosterData, generatedBy: string,
       headerRow();
     }
     if (ri % 2 === 1) doc.rect(MARGIN, y, usable, h).fill('#f8fafc');
-    const vals = [String(ri + 1), `${row.name}${row.coordinator ? ' (Koordinator)' : ''}`, String(c.S1 || '—'), String(c.SG || '—'), String(c.S2 || '—'), String(c.FULL || '—'), String(c.OFF)];
+    const vals = [String(ri + 1), `${row.name}${row.coordinator ? ' (Koordinator)' : ''}`, ...r.used.map((s) => String(countShift(row.cells, s.id) || '—')), String(c.OFF)];
     let x = MARGIN;
     vals.forEach((v, i) => {
       doc.font(i === 1 && row.coordinator ? 'Helvetica-Bold' : 'Helvetica').fontSize(9).fillColor(INK).text(v, x + 6, y + 5, { width: cols[i].w - 12, align: i === 1 ? 'left' : 'center', lineBreak: false });
       x += cols[i].w;
     });
-    doc.font('Helvetica').fontSize(8).fillColor(MUTED).text(offText, x + 6, y + 5, { width: cols[7].w - 12 });
+    doc.font('Helvetica').fontSize(8).fillColor(MUTED).text(offText, x + 6, y + 5, { width: lastW - 12 });
     doc.moveTo(MARGIN, y + h).lineTo(MARGIN + usable, y + h).lineWidth(0.4).strokeColor(GRID).stroke();
     y += h;
   });
@@ -429,8 +457,8 @@ export async function sendRosterXlsx(res: Response, r: RosterData, generatedBy: 
     const sym = ws.getCell(5 + i, 2);
     sym.value = l.symbol;
     sym.alignment = { horizontal: 'center', vertical: 'middle' };
-    sym.font = { bold: true, size: 12, color: { argb: argb(STYLE[l.kind].ink) } };
-    sym.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: argb(STYLE[l.kind].fill) } };
+    sym.font = { bold: true, size: 12, color: { argb: argb(styleOf(l).ink) } };
+    sym.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: argb(styleOf(l).fill) } };
     sym.border = l.kind === 'OFF' ? { ...border, diagonal: { up: true, down: true, style: 'thin', color: { argb: 'FFFFFFFF' } } } : border;
     ws.mergeCells(5 + i, 3, 5 + i, postCol - 2);
     ws.getCell(5 + i, 3).value = l.meaning;
@@ -484,22 +512,20 @@ export async function sendRosterXlsx(res: Response, r: RosterData, generatedBy: 
       const cell = ws.getCell(rowNo, i + 3);
       // Shift besar & tebal, kode pos kecil di baris bawahnya
       cell.value = c.post
-        ? { richText: [{ text: c.text, font: { bold: true, size: 12, color: { argb: argb(STYLE[c.kind].ink) } } }, { text: `\n${c.post}`, font: { size: 8, color: { argb: argb(STYLE[c.kind].ink) } } }] }
+        ? { richText: [{ text: c.text, font: { bold: true, size: 12, color: { argb: argb(styleOf(c).ink) } } }, { text: `\n${c.post}`, font: { size: 8, color: { argb: argb(styleOf(c).ink) } } }] }
         : c.text;
       cell.alignment = { horizontal: 'center', vertical: 'middle', wrapText: true };
-      cell.font = { bold: true, size: 12, color: { argb: argb(STYLE[c.kind].ink) } };
-      cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: argb(STYLE[c.kind].fill) } };
+      cell.font = { bold: true, size: 12, color: { argb: argb(styleOf(c).ink) } };
+      cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: argb(styleOf(c).fill) } };
       cell.border = c.kind === 'OFF' ? { ...whiteBorder, diagonal: { up: true, down: true, style: 'thin', color: { argb: 'FFFFFFFF' } } } : whiteBorder;
     });
   });
 
   // Jumlah orang per hari
   const sumStart = H + 2 + r.rows.length;
-  const sumRows: [string, (k: ReturnType<typeof counts>) => number][] = [
-    ['Jumlah Shift 1', (k) => k.S1],
-    ['Jumlah Shift 2', (k) => k.S2],
-    ['Jumlah Shift Penuh', (k) => k.FULL],
-    ['Jumlah Off', (k) => k.OFF],
+  const sumRows: [string, (cells: RosterCell[]) => number][] = [
+    ...r.used.map((s): [string, (cells: RosterCell[]) => number] => [`Jumlah ${s.name}`, (cells) => countShift(cells, s.id)]),
+    ['Jumlah Off', (cells) => counts(cells).OFF],
   ];
   sumRows.forEach(([label, pick], si) => {
     const rowNo = sumStart + si;
@@ -507,7 +533,7 @@ export async function sendRosterXlsx(res: Response, r: RosterData, generatedBy: 
     ws.getCell(rowNo, 2).font = { bold: true, color: { argb: 'FF64748B' } };
     r.dates.forEach((_, i) => {
       const cell = ws.getCell(rowNo, i + 3);
-      cell.value = pick(counts(r.rows.map((row) => row.cells[i])));
+      cell.value = pick(r.rows.map((row) => row.cells[i]));
       cell.alignment = { horizontal: 'center' };
       cell.font = { size: 9, color: { argb: 'FF475569' } };
       cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF8FAFC' } };
@@ -536,30 +562,31 @@ export async function sendRosterXlsx(res: Response, r: RosterData, generatedBy: 
 
   // Lembar rekap
   const rk = wb.addWorksheet('Rekap per Karyawan', { views: [{ state: 'frozen', ySplit: 3 }] });
-  rk.mergeCells(1, 1, 1, 7 + r.posts.length);
+  const offCol = 3 + r.used.length; // indeks kolom "Tanggal Off" (mulai 0)
+  rk.mergeCells(1, 1, 1, offCol + r.posts.length + 1);
   rk.getCell(1, 1).value = `Rekap Roster ${periodText(r)} (${r.dates.length} hari)`;
   rk.getCell(1, 1).font = { bold: true, size: 13, color: { argb: 'FF0C2B52' } };
-  const head = ['No', 'Nama Karyawan', 'Shift 1', 'Siang', 'Shift 2', 'Shift Penuh', 'Off', 'Tanggal Off', ...r.posts.map((p) => `Pos ${p.code}`)];
+  const head = ['No', 'Nama Karyawan', ...r.used.map((s) => s.name), 'Off', 'Tanggal Off', ...r.posts.map((p) => `Pos ${p.code}`)];
   head.forEach((h, i) => {
     const c = rk.getCell(3, i + 1);
     c.value = h;
     c.font = { bold: true, color: { argb: 'FF334155' } };
     c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF1F5F9' } };
     c.border = border;
-    c.alignment = { horizontal: i === 1 || i === 7 ? 'left' : 'center' };
+    c.alignment = { horizontal: i === 1 || i === offCol ? 'left' : 'center' };
   });
   r.rows.forEach((row, ri) => {
     const c = counts(row.cells);
     const offs = r.dates.filter((_, i) => row.cells[i].kind === 'OFF').map((d) => `${DAY_SHORT[weekday(d)]} ${ddmm(d)}`).join(', ');
-    const vals = [ri + 1, `${row.name}${row.coordinator ? ' (Koordinator)' : ''}`, c.S1, c.SG, c.S2, c.FULL, c.OFF, offs || '—', ...r.posts.map((p) => row.cells.filter((x) => x.post?.split(' ')[0] === p.code).length)];
+    const vals = [ri + 1, `${row.name}${row.coordinator ? ' (Koordinator)' : ''}`, ...r.used.map((s) => countShift(row.cells, s.id)), c.OFF, offs || '—', ...r.posts.map((p) => row.cells.filter((x) => x.post?.split(' ')[0] === p.code).length)];
     vals.forEach((v, i) => {
       const cell = rk.getCell(4 + ri, i + 1);
       cell.value = v;
       cell.border = border;
-      cell.alignment = { horizontal: i === 1 || i === 7 ? 'left' : 'center', wrapText: i === 7 };
+      cell.alignment = { horizontal: i === 1 || i === offCol ? 'left' : 'center', wrapText: i === offCol };
     });
   });
-  [5, 34, 10, 10, 10, 12, 8, 70, ...r.posts.map(() => 9)].forEach((w, i) => (rk.getColumn(i + 1).width = w));
+  [5, 34, ...r.used.map(() => 12), 8, 70, ...r.posts.map(() => 9)].forEach((w, i) => (rk.getColumn(i + 1).width = w));
   r.posts.forEach((p, i) => (rk.getCell(4 + r.rows.length + 2 + i, 2).value = `Pos ${p.code} = ${p.code === RESERVE.code ? p.name : `${p.area} — ${p.name}`}`));
 
   res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
@@ -572,11 +599,11 @@ export async function sendRosterXlsx(res: Response, r: RosterData, generatedBy: 
 const dot = (t: string) => t.replace(':', '.');
 const partOfDay = (t: string) => {
   const h = Number(t.slice(0, 2));
-  return h < 11 ? 'PAGI' : h < 15 ? 'SIANG' : h < 18 ? 'SORE' : 'MALAM';
+  return h < 4 ? 'TENGAH MALAM' : h < 11 ? 'PAGI' : h < 15 ? 'SIANG' : h < 18 ? 'SORE' : 'MALAM';
 };
 const longDate = (d: string) => `${DAY_LONG[weekday(d)]}, ${fmtLongDate(d)}`;
 const hhmm = (min: number) => `${String(Math.floor(min / 60)).padStart(2, '0')}.${String(min % 60).padStart(2, '0')}`;
-const SHIFT_ICON: Record<string, string> = { SHIFT_1: '☀️', SHIFT_SIANG: '🌤️', SHIFT_2: '🌙' };
+const SHIFT_ICON: Record<string, string> = { SHIFT_1: '☀️', SHIFT_SIANG: '🌤️', SHIFT_2: '🌙', SHIFT_MALAM: '🌃' };
 const LINE = '━━━━━━━━━━━━━━━━━━';
 
 /** Jam absen satu shift, mis. "Absen masuk 07.30–08.00 · terlambat s.d. 08.15 · lewat itu ALFA" */
@@ -640,7 +667,10 @@ export async function buildWhatsappText(date: string): Promise<string> {
   } else {
     const off = coordinators.map((u) => u.fullName).join(', ');
     out.push(`${off || 'Koordinator'} *OFF* hari ini.`);
-    if (coordPostCode) out.push(`• Pos ${coordPostCode} pagi *kosong* sampai Shift 2 masuk${handover ? ` (${handover})` : ''}.`);
+    const shift1Id = shifts.find((s) => s.code === 'SHIFT_1')?.id;
+    const cover = working.filter((s) => s.shiftId === shift1Id && s.post === coordPostCode).map((s) => name.get(s.userId));
+    if (coordPostCode && cover.length) out.push(`• Pos ${coordPostCode} pagi dijaga *${cover.join(', ')}* (Shift 1)${handover ? ` sampai ${handover}` : ''}.`);
+    else if (coordPostCode) out.push(`• Pos ${coordPostCode} pagi *kosong* sampai Shift 2 masuk${handover ? ` (${handover})` : ''}.`);
   }
 
   // ── Tiap shift ──
@@ -683,6 +713,10 @@ export async function buildWhatsappText(date: string): Promise<string> {
     }
     out.push(`👥 ${members.length} petugas`);
   }
+
+  const parking = await getParkingSettings();
+  const closing = date >= parking.startDate && working.length > 0 ? closingNotes(posts) : [];
+  if (closing.length) out.push('', LINE, ...closing.map((t) => `🚧 ${t}`));
 
   // ── Off ──
   const off = rows.filter((s) => s.shiftId === null && !isCoord.has(s.userId)).map((s) => name.get(s.userId)!).sort();

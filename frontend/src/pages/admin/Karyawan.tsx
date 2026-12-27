@@ -637,7 +637,7 @@ export default function Karyawan() {
               </div>
               <Field label="Shift Kerja Default Awal" hint="Acuan awal sebelum diatur di roster dinamis">
                 <Select value={form.defaultShiftId} onChange={(e) => set('defaultShiftId', Number(e.target.value))}>
-                  {shifts.map((s) => (
+                  {shifts.filter((s) => s.active !== false || s.id === form.defaultShiftId).map((s) => (
                     <option key={s.id} value={s.id}>
                       {s.name} ({s.startTime}–{s.endTime})
                     </option>

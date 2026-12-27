@@ -7,7 +7,7 @@ import { api, EmployeeRecap, Holiday, LeaveRequest, Shift, SlotType } from '../.
 import type { MyDocuments } from './Dokumen';
 import { useAuth } from '../../lib/auth';
 import { useServerClock } from '../../lib/clock';
-import { addDays, fmtDate, greeting, OFF_CLS, shiftColorCls, shiftShort, shortDay, SLOT_LABEL } from '../../lib/format';
+import { addDays, fmtDate, greeting, OFF_CLS, shiftSpan, shiftStyle, shiftShort, shortDay, SLOT_LABEL } from '../../lib/format';
 
 interface ScheduleResponse {
   schedules: { date: string; off: boolean; post: string | null; postCode: string | null; shift: { id: number; name: string; startTime: string; endTime: string } | null }[];
@@ -33,7 +33,7 @@ export default function BerandaKaryawan() {
     () =>
       Promise.all([
         api.get<EmployeeRecap & { month: string }>(`/me/recap?month=${today.slice(0, 7)}`),
-        api.get<ScheduleResponse>(`/me/schedule?from=${today}&to=${addDays(today, 6)}`),
+        api.get<ScheduleResponse>(`/me/schedule?from=${addDays(today, -1)}&to=${addDays(today, 6)}`),
         api.get<Shift[]>('/shifts'),
         api.get<LeaveRequest[]>('/me/leaves'),
         api.get<{ lateToleranceMinutes: number }>('/settings'),
@@ -60,6 +60,10 @@ export default function BerandaKaryawan() {
   const shift = todayShiftRef ? shifts.find((s) => s.id === todayShiftRef.id) : undefined;
   // Batas terlambat khusus shift (mis. Shift 1 sampai 09.00), selain itu toleransi umum
   const lateTolerance = shift?.lateToleranceMin ?? settings.lateToleranceMinutes;
+  // Shift malam kemarin: Absen Pulangnya masih dibuka setelah tengah malam
+  const lastNight = shifts.find((s) => s.id === sched.schedules.find((x) => x.date === addDays(today, -1))?.shift?.id);
+  const lastPulang = lastNight && shiftSpan(lastNight).end >= 1440 ? lastNight.slots.find((s) => s.type === 'PULANG') : undefined;
+  const nightPulang = lastNight && lastPulang && toMin(lastPulang.windowEnd) < shiftSpan(lastNight).start && clock.minutes <= toMin(lastPulang.windowEnd) ? { shift: lastNight, until: lastPulang.windowEnd } : null;
   const holiday = sched.holidays.find((h) => h.date === today);
   const offToday = !!sched.schedules.find((s) => s.date === today)?.off;
   const blocked = todayRecord && ['IZIN', 'SAKIT', 'CUTI', 'LIBUR', 'DAY_OFF'].includes(todayRecord.status);
@@ -78,10 +82,14 @@ export default function BerandaKaryawan() {
     done ? 'done' : clock.minutes > end ? 'missed' : clock.minutes >= start ? 'open' : 'upcoming';
 
   const fixed: Tile[] = (shift?.slots ?? []).map((s) => {
-    const start = toMin(s.windowStart);
-    const end = toMin(s.windowEnd) + (s.type === 'MASUK' ? lateTolerance : 0);
+    // Absen Pulang shift malam (mis. 18:00–00:00) dibuka lewat tengah malam = besok
+    const span = shiftSpan(shift!);
+    const nextDay = s.type === 'PULANG' && span.end >= 1440 && toMin(s.windowStart) < span.start;
+    const start = toMin(s.windowStart) + (nextDay ? 1440 : 0);
+    let end = toMin(s.windowEnd) + (nextDay ? 1440 : 0) + (s.type === 'MASUK' ? lateTolerance : 0);
+    if (end < start) end += 1440;
     const done = todayRecord?.slots[s.type];
-    return { key: s.type, type: s.type, windowText: `${s.windowStart}–${s.windowEnd} WIT`, start, end, done, state: stateOf(done, start, end) };
+    return { key: s.type, type: s.type, windowText: `${s.windowStart}–${s.windowEnd} WIT${nextDay ? ' (lewat tengah malam)' : ''}`, start, end, done, state: stateOf(done, start, end) };
   });
   const brk = shift?.breakConfig?.enabled ? shift.breakConfig : null;
   const breakTiles: Tile[] = [];
@@ -169,6 +177,11 @@ export default function BerandaKaryawan() {
       )}
       <InstallApp />
       <TelegramConnect />
+      {nightPulang && (
+        <Alert kind="info">
+          <b>{nightPulang.shift.name} tadi malam:</b> Absen Pulang masih dibuka sampai {nightPulang.until} WIT. Bila belum, absen sekarang di pos.
+        </Alert>
+      )}
       <section className="relative overflow-hidden rounded-3xl bg-gradient-to-br from-brand-700 via-brand-800 to-brand-950 p-5 text-white shadow-pop sm:p-7">
         <div className="pointer-events-none absolute -right-16 -top-16 h-56 w-56 rounded-full bg-brand-400/20 blur-2xl" />
         <div className="relative">
@@ -302,9 +315,10 @@ export default function BerandaKaryawan() {
                         : isOff
                           ? OFF_CLS
                           : sh
-                            ? shiftColorCls(full?.code)
+                            ? ''
                             : 'text-slate-400',
                     )}
+                    style={!isHoliday && !isOff && sh ? shiftStyle(full) : undefined}
                     title={sh ? `${sh.name} ${sh.startTime}–${sh.endTime}${row?.postCode ? ` · pos ${row.postCode}` : ''}` : undefined}
                   >
                     {isHoliday ? 'LIBUR' : isOff ? 'OFF' : sh ? (full ? shiftShort(full) : sh.name) : '—'}

@@ -101,6 +101,7 @@ export const NAV_GROUPS: Record<Role, NavGroup[]> = {
         { to: '/app/karyawan', label: 'Data Pengguna', icon: 'users' },
         { to: '/app/roster', label: 'Roster Shift', icon: 'calendar' },
         { to: '/app/roster-otomatis', label: 'Roster Otomatis', icon: 'sparkles' },
+        { to: '/app/petugas-khusus', label: 'Petugas Khusus', icon: 'userCheck' },
         { to: '/app/libur', label: 'Hari Libur', icon: 'calendarX' },
       ],
     },

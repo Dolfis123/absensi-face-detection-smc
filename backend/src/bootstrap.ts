@@ -59,6 +59,20 @@ const SHIFTS = [
     ],
     break: { enabled: false, windowStart: '12:00', windowEnd: '14:00', maxMinutes: 60, toleranceMinutes: 15 },
   },
+  {
+    // Penjaga pintu keluar malam (mulai 1 Januari 2027): 18.00–00.00, Absen Pulang 00.00–00.30 besoknya.
+    // Semua (jam, nama, warna, singkatan) bisa diubah di Pengaturan Shift.
+    code: 'SHIFT_MALAM',
+    lateToleranceMin: 30,
+    name: 'Shift Malam',
+    startTime: '18:00',
+    endTime: '00:00',
+    slots: [
+      { type: 'MASUK', windowStart: '17:30', windowEnd: '18:00', sortOrder: 1 },
+      { type: 'PULANG', windowStart: '00:00', windowEnd: '00:30', sortOrder: 2 },
+    ],
+    break: { enabled: false, windowStart: '20:00', windowEnd: '21:00', maxMinutes: 30, toleranceMinutes: 15 },
+  },
 ] as const;
 
 /**

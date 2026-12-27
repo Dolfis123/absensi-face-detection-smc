@@ -38,6 +38,11 @@ export class Shift extends Model<InferAttributes<Shift>, InferCreationAttributes
   declare endTime: string;
   /** Toleransi terlambat Absen Masuk khusus shift ini (menit); null = ikuti toleransi umum */
   declare lateToleranceMin: CreationOptional<number | null>;
+  /** Warna di jadwal (#RRGGBB) dan singkatan di kotak roster; null = bawaan menurut jenis shift */
+  declare color: CreationOptional<string | null>;
+  declare shortLabel: CreationOptional<string | null>;
+  /** Shift nonaktif tidak ditawarkan untuk jadwal baru; riwayatnya tetap ada */
+  declare active: CreationOptional<boolean>;
   declare slots?: NonAttribute<ShiftSlot[]>;
   declare breakConfig?: NonAttribute<ShiftBreak | null>;
 }
@@ -49,6 +54,9 @@ Shift.init(
     startTime: { type: DataTypes.STRING(5), allowNull: false },
     endTime: { type: DataTypes.STRING(5), allowNull: false },
     lateToleranceMin: { type: DataTypes.SMALLINT.UNSIGNED, allowNull: true },
+    color: { type: DataTypes.STRING(7), allowNull: true },
+    shortLabel: { type: DataTypes.STRING(6), allowNull: true },
+    active: { type: DataTypes.BOOLEAN, allowNull: false, defaultValue: true },
   },
   { sequelize, tableName: 'shifts' },
 );
@@ -681,6 +689,74 @@ Deposit.init(
     createdAt: DataTypes.DATE,
   },
   { sequelize, tableName: 'parking_deposits', updatedAt: false, indexes: [{ fields: ['date'] }] },
+);
+
+export const HANDOUT_STATUSES = ['DISERAHKAN', 'DITERIMA', 'DITOLAK', 'BATAL', 'DIHITUNG', 'DISETOR'] as const;
+/**
+ * Karcis yang diserahkan penanggung jawab karcis ke penjaga pintu masuk, lalu dihitung kembali:
+ * DISERAHKAN → DITERIMA (dikonfirmasi penjaga) → DIHITUNG (karcis & uang dihitung) → DISETOR (masuk setoran ke kantor).
+ */
+export class TicketHandout extends Model<InferAttributes<TicketHandout>, InferCreationAttributes<TicketHandout>> {
+  declare id: CreationOptional<number>;
+  declare date: string;
+  declare post: string | null;
+  declare guardId: number;
+  declare collectorId: number;
+  // Rentang nomor seri yang diserahkan; null = tidak menyerahkan jenis itu
+  declare carFrom: number | null;
+  declare carTo: number | null;
+  declare motorFrom: number | null;
+  declare motorTo: number | null;
+  declare rateCar: number;
+  declare rateMotor: number;
+  /** Uang modal kembalian yang dibawa penjaga dan dikembalikan saat dihitung */
+  declare changeCash: number;
+  declare note: string | null;
+  declare status: CreationOptional<(typeof HANDOUT_STATUSES)[number]>;
+  declare acceptedAt: CreationOptional<Date | null>;
+  /** Nomor pertama yang BELUM terpakai saat dikembalikan (terpakai = from … next-1) */
+  declare carNext: CreationOptional<number | null>;
+  declare motorNext: CreationOptional<number | null>;
+  declare voidCar: CreationOptional<number>;
+  declare voidMotor: CreationOptional<number>;
+  /** Uang yang dihitung, termasuk modal kembalian */
+  declare cash: CreationOptional<number | null>;
+  declare countNote: CreationOptional<string | null>;
+  declare countedById: CreationOptional<number | null>;
+  declare countedAt: CreationOptional<Date | null>;
+  declare depositId: CreationOptional<number | null>;
+  declare createdAt: CreationOptional<Date>;
+}
+const serial = () => ({ type: DataTypes.INTEGER.UNSIGNED, allowNull: true });
+TicketHandout.init(
+  {
+    id: { type: DataTypes.INTEGER.UNSIGNED, autoIncrement: true, primaryKey: true },
+    date: { type: DataTypes.DATEONLY, allowNull: false },
+    post: { type: DataTypes.STRING(20), allowNull: true },
+    guardId: userRef(),
+    collectorId: userRef(),
+    carFrom: serial(),
+    carTo: serial(),
+    motorFrom: serial(),
+    motorTo: serial(),
+    rateCar: count(),
+    rateMotor: count(),
+    changeCash: count(),
+    note: { type: DataTypes.STRING(300), allowNull: true },
+    status: { type: DataTypes.ENUM(...HANDOUT_STATUSES), allowNull: false, defaultValue: 'DISERAHKAN' },
+    acceptedAt: { type: DataTypes.DATE, allowNull: true },
+    carNext: serial(),
+    motorNext: serial(),
+    voidCar: count(),
+    voidMotor: count(),
+    cash: { type: DataTypes.INTEGER.UNSIGNED, allowNull: true },
+    countNote: { type: DataTypes.STRING(500), allowNull: true },
+    countedById: { type: DataTypes.INTEGER.UNSIGNED, allowNull: true },
+    countedAt: { type: DataTypes.DATE, allowNull: true },
+    depositId: { type: DataTypes.INTEGER.UNSIGNED, allowNull: true },
+    createdAt: DataTypes.DATE,
+  },
+  { sequelize, tableName: 'parking_ticket_handouts', updatedAt: false, indexes: [{ fields: ['date'] }, { fields: ['guard_id', 'status'] }] },
 );
 
 export const HANDOVER_STATUSES = ['MENUNGGU', 'DITERIMA', 'DIKETAHUI'] as const;

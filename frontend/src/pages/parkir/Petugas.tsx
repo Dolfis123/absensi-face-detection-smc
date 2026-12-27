@@ -5,33 +5,41 @@ import { Alert, Badge, Button, Card, cx, Empty, Field, Input, Loading, PageHeade
 import { api, errMsg, openProtectedFile } from '../../lib/api';
 import { useAuth } from '../../lib/auth';
 import { fmtDate, todayWIT } from '../../lib/format';
-import { DepositRow, HandoverRow, hourLabel, HourlyRow, IncidentRow, mismatchText, ParkingSettings, rupiah, useParkingSettings } from '../../lib/parking';
+import { DepositRow, HandoutAccess, HandoverRow, hourLabel, HourlyRow, IncidentRow, mismatchText, ParkingSettings, rupiah, useParkingSettings } from '../../lib/parking';
+import { KarcisSaya, KelolaKarcis } from './Karcis';
 import { Detail, IncidentForm, IncidentList, NumField, StatusPill, Tabs } from './shared';
 
-type Tab = 'jam' | 'setoran' | 'serah' | 'batal' | 'kejadian';
+type Tab = 'karcis' | 'terima' | 'jam' | 'setoran' | 'serah' | 'batal' | 'kejadian';
 
 /** Halaman petugas: laporan per jam, setoran, serah terima shift, karcis batal, dan laporan kejadian. */
 export default function OperasionalPetugas() {
   const settings = useParkingSettings();
-  const [tab, setTab] = useState<Tab>('jam');
-  if (!settings) return <Loading />;
+  const [tab, setTab] = useState<Tab | null>(null);
+  const access = useLoad(() => api.get<HandoutAccess>('/parking/handouts/access').catch(() => null), [settings?.karcisEnabled]);
+  if (!settings || (access.loading && !access.data)) return <Loading />;
+  const role = access.data;
   const tabs = [
     ...(settings.karcisEnabled
       ? ([
+          ...(role?.manage ? [{ key: 'karcis' as const, label: 'Kelola Karcis' }] : []),
+          ...(role?.guard ? [{ key: 'terima' as const, label: 'Karcis Saya', count: role.waiting }] : []),
           { key: 'jam', label: 'Laporan Per Jam' },
-          { key: 'setoran', label: 'Setoran' },
+          // Bila ada penanggung jawab karcis, setoran ke kantor hanya lewat dia
+          ...(role?.useHandouts ? [] : [{ key: 'setoran' as const, label: 'Setoran' }]),
           { key: 'serah', label: 'Serah Terima' },
           { key: 'batal', label: 'Karcis Batal/Hilang' },
-        ] as const)
+        ] satisfies { key: Tab; label: string; count?: number }[])
       : []),
     ...(settings.kejadianEnabled ? ([{ key: 'kejadian', label: 'Lapor Kejadian' }] as const) : []),
   ];
   if (tabs.length === 0) return <Alert kind="info">Fitur operasional parkir belum diaktifkan oleh Super Admin.</Alert>;
-  const active = tabs.some((t) => t.key === tab) ? tab : tabs[0].key;
+  const active = tabs.find((t) => t.key === tab)?.key ?? tabs[0].key;
   return (
     <>
       <PageHeader title="Operasional Parkir" subtitle="Laporan karcis, setoran, serah terima shift, dan kejadian di pos" />
       <Tabs tabs={[...tabs]} value={active} onChange={setTab} />
+      {active === 'karcis' && <KelolaKarcis />}
+      {active === 'terima' && <KarcisSaya onChanged={access.reload} />}
       {active === 'jam' && <LaporanJam />}
       {active === 'setoran' && <Setoran settings={settings} />}
       {active === 'serah' && <SerahTerima />}

@@ -9,6 +9,7 @@ import { Op } from 'sequelize';
 import { z } from 'zod';
 import { currentUser, requireRole } from '../middleware/auth';
 import { ATTENDEE_ROLES, Attendance, EmployeeSchedule, ExtraShift, sequelize, ShiftMove, User } from '../models';
+import { clashesAfter } from '../services/duties';
 import { loadShifts, slotDeadline } from '../services/shiftService';
 import { getTestAccountIds } from '../services/testAccounts';
 import { ah, HttpError } from '../utils/http';
@@ -59,7 +60,7 @@ router.get(
     rows.sort((a, b) => a.fullName.localeCompare(b.fullName));
     res.json({
       date,
-      shifts: [...shifts.values()].map((s) => ({ id: s.id, code: s.code, name: s.name, startTime: s.startTime, endTime: s.endTime })),
+      shifts: [...shifts.values()].filter((s) => s.active).map((s) => ({ id: s.id, code: s.code, name: s.name, startTime: s.startTime, endTime: s.endTime })),
       workers: rows.filter((r) => r.present).map(({ present: _p, ...r }) => r),
       absent: rows.filter((r) => !r.present && r.shiftId !== null).map(({ present: _p, ...r }) => r),
       // Sedang Off / tidak terjadwal dan belum absen → bisa dipanggil masuk
@@ -173,7 +174,7 @@ router.delete(
 router.post(
   '/move',
   ah(async (req, res) => {
-    const body = z.object({ userId: z.number().int().positive(), shiftId: z.number().int().positive(), note: z.string().trim().max(300).optional() }).parse(req.body);
+    const body = z.object({ userId: z.number().int().positive(), shiftId: z.number().int().positive(), note: z.string().trim().max(300).optional(), force: z.boolean().default(false) }).parse(req.body);
     assertNotSelf(currentUser(req), body.userId);
     const now = witNow();
     const date = now.date;
@@ -196,6 +197,9 @@ router.post(
     if (slot && now.minutes > slotDeadline({ type: slot.type, windowEnd: slot.windowEnd, shiftId: target.id })) {
       throw new HttpError(409, `Batas absen masuk ${target.name} hari ini sudah lewat. Pindah shift tidak bisa dipakai; hubungi Super Admin untuk koreksi absensi.`);
     }
+    if (!target.active) throw new HttpError(400, `${target.name} sedang nonaktif`);
+    const clashes = await clashesAfter([{ userId: user.id, date, shiftId: target.id }], (id) => shifts.get(id)?.name ?? '?');
+    if (clashes.length > 0 && !body.force) throw new HttpError(409, `Petugas yang tidak boleh satu shift akan bertugas bersama: ${clashes.join('; ')}`, { clashes });
     const from = sched.shiftId;
     const move = await sequelize.transaction(async (transaction) => {
       await sched.update({ shiftId: body.shiftId, post: null }, { transaction });

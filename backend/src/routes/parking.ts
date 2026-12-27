@@ -18,14 +18,18 @@ import {
   Shift,
   TICKET_TYPES,
   TicketBatch,
+  TicketHandout,
   TicketVoid,
   User,
   VOID_REASONS,
 } from '../models';
-import { getParkingSettings, mismatchOf, ParkingSettings, revenueOf, saveParkingSettings, summarizeDay, expectedHours } from '../services/parking';
+import { getParkingSettings, karcisRunning, mismatchOf, ParkingSettings, reportHours, revenueOf, saveParkingSettings, summarizeDay, expectedHours } from '../services/parking';
+import { getDuties } from '../services/duties';
 import { getPosts, postLabel } from '../services/placement';
+import { usage } from '../services/handouts';
 import { ah, HttpError } from '../utils/http';
-import { DATE_RE, eachDate, witNow } from '../utils/time';
+import handoutRoutes from './handouts';
+import { addDays, DATE_RE, eachDate, isOvernight, minutesSince, witNow } from '../utils/time';
 
 /**
  * Operasional parkir: laporan per jam, stok karcis, setoran, serah terima shift, dan laporan kejadian.
@@ -35,11 +39,21 @@ const router = Router();
 const reviewers = requireRole('SUPER_ADMIN', 'KOORDINATOR');
 const isReviewer = (req: Request) => ['SUPER_ADMIN', 'KOORDINATOR'].includes(currentUser(req).role);
 
+async function isCollector(userId: number) {
+  return (await getDuties()).collectors.includes(userId);
+}
+/** Peninjau atau penanggung jawab karcis. */
+const ticketKeepers = ah(async (req, _res, next) => {
+  if (!isReviewer(req) && !(await isCollector(currentUser(req).id))) throw new HttpError(403, 'Hanya untuk penanggung jawab karcis, Koordinator, dan Super Admin');
+  next();
+});
+
 async function needModule(req: Request, which: 'karcis' | 'kejadian'): Promise<ParkingSettings> {
   const s = await getParkingSettings();
-  const on = which === 'karcis' ? s.karcisEnabled : s.kejadianEnabled;
-  if (!on && currentUser(req).role !== 'SUPER_ADMIN') {
-    throw new HttpError(403, which === 'karcis' ? 'Modul karcis & setoran belum diaktifkan' : 'Modul laporan kejadian belum diaktifkan');
+  // Koordinator boleh menyiapkan (stok, dll.) sejak modul diaktifkan; petugas baru sejak tanggal mulai
+  const on = which === 'karcis' ? (isReviewer(req) ? s.karcisEnabled : karcisRunning(s)) : s.kejadianEnabled;
+  if (!on && currentUser(req).role !== 'SUPER_ADMIN' && !(which === 'karcis' && s.karcisEnabled && (await isCollector(currentUser(req).id)))) {
+    throw new HttpError(403, which === 'karcis' ? (s.karcisEnabled ? `Penarikan karcis baru mulai ${s.startDate}` : 'Modul karcis & setoran belum diaktifkan') : 'Modul laporan kejadian belum diaktifkan');
   }
   return s;
 }
@@ -63,11 +77,24 @@ const rangeQuery = z
   .refine((v) => v.from <= v.to && eachDate(v.from, v.to).length <= 62, { message: 'Rentang maksimal 62 hari' });
 const notFuture = (d: string) => d <= witNow().date;
 
+/** Penyerahan karcis ke penjaga pintu masuk, penghitungan uang, dan setoran ke kantor. */
+router.use(
+  '/handouts',
+  ah(async (req, res, next) => {
+    res.locals.parking = await needModule(req, 'karcis');
+    next();
+  }),
+  handoutRoutes,
+);
+
 // ─────────────── Pengaturan ───────────────
 router.get(
   '/settings',
-  ah(async (_req, res) => {
-    res.json(await getParkingSettings());
+  ah(async (req, res) => {
+    const s = await getParkingSettings();
+    // Petugas biasa baru melihat menu karcis mulai tanggal penarikan; penanggung jawab karcis bisa menyiapkan lebih dulu
+    const hidden = currentUser(req).role === 'KARYAWAN' && s.karcisEnabled && !karcisRunning(s) && !(await isCollector(currentUser(req).id));
+    res.json(hidden ? { ...s, karcisEnabled: false } : s);
   }),
 );
 
@@ -84,6 +111,7 @@ router.put(
         ticketAt: z.enum(['MASUK', 'KELUAR']),
         carLots: z.number().int().min(0).max(10_000),
         motorLots: z.number().int().min(0).max(10_000),
+        startDate: z.string().regex(DATE_RE).default('2027-01-01'),
       })
       .parse(req.body);
     if (body.karcisEnabled && (body.rateCar === 0 || body.rateMotor === 0)) {
@@ -114,6 +142,15 @@ async function todaySchedule(userId: number, date: string) {
   if (!schedule || schedule.shiftId === null || !schedule.shift) return null;
   return schedule;
 }
+/** Sampai jam 02.00, petugas shift yang melewati tengah malam masih melengkapi laporan tanggal kemarin. */
+async function workingSchedule(userId: number, now = witNow()) {
+  if (now.minutes < 120) {
+    const date = addDays(now.date, -1);
+    const night = await todaySchedule(userId, date);
+    if (night && isOvernight(night.shift!)) return { schedule: night, date, minutes: minutesSince(date, now) };
+  }
+  return { schedule: await todaySchedule(userId, now.date), date: now.date, minutes: now.minutes };
+}
 
 router.get(
   '/reports/mine',
@@ -121,24 +158,22 @@ router.get(
     needAttendee(req);
     const s = await needModule(req, 'karcis');
     const me = currentUser(req);
-    const now = witNow();
-    const [schedule, reports, posts] = await Promise.all([
-      todaySchedule(me.id, now.date),
-      HourlyReport.findAll({ where: { userId: me.id, date: now.date }, order: [['hour', 'ASC']] }),
+    const { schedule, date, minutes } = await workingSchedule(me.id);
+    const [reports, posts] = await Promise.all([
+      HourlyReport.findAll({ where: { userId: me.id, date }, order: [['hour', 'ASC']] }),
       getPosts(),
     ]);
-    const due = schedule ? expectedHours(schedule.shift!.startTime, schedule.shift!.endTime, now.minutes) : [];
+    const due = schedule ? expectedHours(schedule.shift!.startTime, schedule.shift!.endTime, minutes) : [];
     const done = new Set(reports.map((r) => r.hour));
-    const startHour = schedule ? Number(schedule.shift!.startTime.slice(0, 2)) : null;
-    const endHour = schedule ? Number(schedule.shift!.endTime.slice(0, 2)) + (schedule.shift!.endTime.slice(3, 5) !== '00' ? 1 : 0) : null;
+    const range = schedule && reportHours(schedule.shift!.startTime, schedule.shift!.endTime);
     res.json({
       settings: s,
-      date: now.date,
-      currentHour: Math.floor(now.minutes / 60),
+      date,
+      currentHour: Math.min(23, Math.floor(minutes / 60)),
       shift: schedule && { name: schedule.shift!.name, startTime: schedule.shift!.startTime, endTime: schedule.shift!.endTime },
       post: schedule ? postLabel(posts, schedule.post) : null,
       // Jam yang boleh dilaporkan: sejak jam mulai shift sampai jam sekarang
-      hours: startHour === null || endHour === null ? [] : Array.from({ length: endHour - startHour }, (_, i) => startHour + i).filter((h) => h * 60 <= now.minutes),
+      hours: !range ? [] : Array.from({ length: range.to - range.from }, (_, i) => range.from + i).filter((h) => h * 60 <= minutes),
       missing: due.filter((h) => !done.has(h)),
       reports: reports.map((r) => ({ ...r.toJSON(), mismatch: mismatchOf(r, s.ticketAt), revenue: revenueOf(r.ticketCar, r.ticketMotor, r.rateCar, r.rateMotor) })),
     });
@@ -163,17 +198,15 @@ router.post(
         note: optText(500),
       })
       .parse(req.body);
-    const now = witNow();
-    const schedule = await todaySchedule(me.id, now.date);
+    const { schedule, date, minutes } = await workingSchedule(me.id);
     if (!schedule) throw new HttpError(409, 'Anda tidak punya jadwal shift hari ini, laporan tidak bisa dibuat');
-    const start = Number(schedule.shift!.startTime.slice(0, 2));
-    const end = Number(schedule.shift!.endTime.slice(0, 2)) + (schedule.shift!.endTime.slice(3, 5) !== '00' ? 1 : 0);
+    const { from: start, to: end } = reportHours(schedule.shift!.startTime, schedule.shift!.endTime);
     if (body.hour < start || body.hour >= end) throw new HttpError(400, `Jam laporan harus di dalam jam shift Anda (${schedule.shift!.startTime}–${schedule.shift!.endTime})`);
-    if (body.hour * 60 > now.minutes) throw new HttpError(400, 'Jam laporan belum dimulai');
+    if (body.hour * 60 > minutes) throw new HttpError(400, 'Jam laporan belum dimulai');
     const values = { ...body, post: schedule.post, rateCar: s.rateCar, rateMotor: s.rateMotor };
-    const existing = await HourlyReport.findOne({ where: { userId: me.id, date: now.date, hour: body.hour } });
+    const existing = await HourlyReport.findOne({ where: { userId: me.id, date, hour: body.hour } });
     if (existing) await existing.update(values);
-    else await HourlyReport.create({ userId: me.id, date: now.date, ...values });
+    else await HourlyReport.create({ userId: me.id, date, ...values });
     res.status(existing ? 200 : 201).json({ updated: !!existing, mismatch: mismatchOf({ ...values, hour: body.hour }, s.ticketAt) });
   }),
 );
@@ -238,21 +271,27 @@ router.get(
 // ─────────────── Stok karcis ───────────────
 router.get(
   '/tickets',
-  reviewers,
+  ticketKeepers,
   ah(async (req, res) => {
     await needModule(req, 'karcis');
-    const [batches, voids, used] = await Promise.all([
+    const [batches, voids, used, handouts] = await Promise.all([
       TicketBatch.findAll({ order: [['receivedDate', 'DESC'], ['id', 'DESC']] }),
       TicketVoid.findAll({ order: [['date', 'DESC'], ['id', 'DESC']], limit: 200 }),
       HourlyReport.findAll({ attributes: ['ticketCar', 'ticketMotor'] }),
+      TicketHandout.findAll({ where: { status: { [Op.in]: ['DISERAHKAN', 'DITERIMA', 'DIHITUNG', 'DISETOR'] } } }),
     ]);
+    const counted = handouts.filter((h) => h.cash !== null);
     const allVoids = await TicketVoid.findAll({ attributes: ['type'] });
     const names = await namesOf([...batches.map((b) => b.recordedById), ...voids.map((v) => v.userId)]);
     const stock = TICKET_TYPES.map((type) => {
       const received = batches.filter((b) => b.type === type).reduce((a, b) => a + (b.serialTo - b.serialFrom + 1), 0);
-      const usedCount = used.reduce((a, r) => a + (type === 'MOBIL' ? r.ticketCar : r.ticketMotor), 0);
-      const voided = allVoids.filter((v) => v.type === type).length;
-      return { type, received, used: usedCount, voided, remaining: received - usedCount - voided };
+      // Bila karcis dibagikan lewat penyerahan, yang dipakai adalah hasil hitung penanggung jawab karcis (bukan laporan per jam)
+      const usedCount = handouts.length
+        ? counted.reduce((a, h) => a + usage(h, type).sold, 0)
+        : used.reduce((a, r) => a + (type === 'MOBIL' ? r.ticketCar : r.ticketMotor), 0);
+      const voided = Math.max(allVoids.filter((v) => v.type === type).length, counted.reduce((a, h) => a + usage(h, type).voided, 0));
+      const withGuards = handouts.filter((h) => h.cash === null).reduce((a, h) => a + usage(h, type).given, 0);
+      return { type, received, used: usedCount, voided, withGuards, remaining: received - usedCount - voided };
     });
     res.json({
       stock,
@@ -264,7 +303,7 @@ router.get(
 
 router.post(
   '/tickets/batches',
-  reviewers,
+  ticketKeepers,
   ah(async (req, res) => {
     await needModule(req, 'karcis');
     const body = z
@@ -369,16 +408,19 @@ router.get(
   ah(async (req, res) => {
     await needModule(req, 'karcis');
     const { from, to } = rangeQuery.parse(req.query);
-    const [list, reports] = await Promise.all([
+    const [list, reports, handouts] = await Promise.all([
       Deposit.findAll({ where: { date: { [Op.between]: [from, to] } }, order: [['date', 'DESC'], ['id', 'DESC']] }),
       HourlyReport.findAll({ where: { date: { [Op.between]: [from, to] } } }),
+      TicketHandout.findAll({ where: { depositId: { [Op.ne]: null } }, attributes: ['depositId'] }),
     ]);
+    // Setoran penanggung jawab karcis berisi uang beberapa penjaga: laporan per jam miliknya sendiri bukan pembandingnya
+    const collected = new Set(handouts.map((h) => h.depositId));
     const names = await namesOf(list.flatMap((d) => [d.userId, ...(d.reviewedById ? [d.reviewedById] : [])]));
     res.json(
       list.map((d) => ({
         ...depositJson(d, names),
         // Pembanding: pendapatan menurut laporan per jam petugas yang sama di tanggal yang sama
-        reportedRevenue: reports
+        reportedRevenue: collected.has(d.id) ? undefined : reports
           .filter((r) => r.userId === d.userId && r.date === d.date)
           .reduce((a, r) => a + revenueOf(r.ticketCar, r.ticketMotor, r.rateCar, r.rateMotor), 0),
       })),

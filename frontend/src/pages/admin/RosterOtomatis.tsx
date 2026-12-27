@@ -5,7 +5,7 @@ import { useFeedback } from '../../components/feedback';
 import { RosterDownloadButtons } from '../../components/RosterDownload';
 import { Alert, Badge, Button, Card, cx, Field, Input, Loading, Modal, PageHeader, Select, Table, Td, Th } from '../../components/ui';
 import { api, errMsg, Role } from '../../lib/api';
-import { addDays, EMPTY_CLS, fmtDate, mondayOf, OFF_CLS, OFF_STYLE, shiftColorCls, shortDay, todayWIT } from '../../lib/format';
+import { addDays, EMPTY_CLS, fmtDate, mondayOf, OFF_CLS, OFF_STYLE, shiftShort, shiftStyle, shortDay, todayWIT } from '../../lib/format';
 
 interface Rule {
   userId: number;
@@ -20,10 +20,15 @@ interface Rule {
   noSiangDays: number[];
   female: boolean;
   active: boolean;
+  /** Shift khusus (mis. Shift Malam) yang tidak boleh untuk orang ini */
+  blockedShiftIds: number[];
+  gateTrusted: boolean;
 }
 interface RulesResponse {
   rules: Rule[];
-  shifts: { id: number; code: string; name: string; startTime: string; endTime: string }[];
+  shifts: { id: number; code: string; name: string; startTime: string; endTime: string; color: string | null; shortLabel: string | null; active: boolean }[];
+  /** Shift khusus aktif di luar Shift 1/Siang/2/Penuh */
+  extraIds: number[];
   shift1Id: number;
   shift2Id: number;
   siangId: number | null;
@@ -34,6 +39,18 @@ interface Post {
   area: string;
   name: string;
   lot?: boolean;
+  capacity?: number;
+  trusted?: boolean;
+  closeAt?: string | null;
+}
+type Placement = { mode: 'GATES' | 'LOT' | 'POSTS'; posts: string[] };
+interface PostsResponse {
+  posts: Post[];
+  defaults: Post[];
+  coordinatorPost: string | null;
+  coverCoordinatorOff: boolean;
+  shifts: { id: number; code: string; name: string; startTime: string; endTime: string }[];
+  placements: Record<string, Placement>;
 }
 interface Preview {
   start: string;
@@ -48,6 +65,7 @@ interface Preview {
     shift1: number;
     shift2: number;
     siang: number;
+    extra: Record<string, number>;
     fixed: number;
     off: number;
     weekendOff: number;
@@ -55,7 +73,7 @@ interface Preview {
     offByWeekday: number[];
     maxSameMate: number;
   }[];
-  daily: { date: string; shift1: number; shift2: number; siang: number; fixed: number; off: number }[];
+  daily: { date: string; shift1: number; shift2: number; siang: number; extra: Record<string, number>; fixed: number; off: number }[];
   warnings: string[];
   existingSchedules: number;
   engine: { used: 'SOLVER' | 'LAMA'; status: string | null; wallTime: number | null; note: string | null };
@@ -67,6 +85,8 @@ interface Preview {
  * Shift 1 / Shift 2 antar karyawan selisih paling banyak 1 hari.
  */
 const RECOMMENDED_WEEKS = 7;
+/** Penarikan karcis dimulai: saran tanggal mulai shift khusus (bisa diubah di formulir) */
+const TICKET_START = '2027-01-01';
 
 // Urutan Senin → Minggu (angka hari: 0 = Minggu)
 const WEEK = [1, 2, 3, 4, 5, 6, 0];
@@ -100,23 +120,37 @@ function DayToggles({ value, onChange, tone }: { value: number[]; onChange: (v: 
 /** Daftar pos penempatan (plotting). Urutan = prioritas: bila petugas kurang, pos paling bawah yang dikosongkan. */
 function PostsEditor({ onSaved }: { onSaved: () => void }) {
   const { toast } = useFeedback();
-  const { data, reload } = useLoad(() => api.get<{ posts: Post[]; defaults: Post[]; coordinatorPost: string | null }>('/admin/roster/posts'));
+  const { data, reload } = useLoad(() => api.get<PostsResponse>('/admin/roster/posts'));
   const [draft, setDraft] = useState<Post[] | null>(null);
   const [coordDraft, setCoordDraft] = useState<string | null | undefined>(undefined);
+  const [coverDraft, setCoverDraft] = useState<boolean | null>(null);
+  const [placeDraft, setPlaceDraft] = useState<Record<string, Placement> | null>(null);
   const [saving, setSaving] = useState(false);
   const list = draft ?? data?.posts ?? [];
   const coordPost = coordDraft !== undefined ? coordDraft : (data?.coordinatorPost ?? null);
   const gates = list.filter((p) => !p.lot && p.code);
-  const dirty = !!draft || coordDraft !== undefined;
+  const cover = coverDraft ?? data?.coverCoordinatorOff ?? true;
+  const places = placeDraft ?? data?.placements ?? {};
+  const dirty = !!draft || coordDraft !== undefined || coverDraft !== null || !!placeDraft;
+  const setPlace = (id: number, v: Placement) => setPlaceDraft({ ...places, [id]: v });
   const set = (i: number, patch: Partial<Post>) => setDraft(list.map((p, j) => (j === i ? { ...p, ...patch } : p)));
 
   async function save() {
     setSaving(true);
     try {
-      await api.put('/admin/roster/posts', { posts: list, coordinatorPost: coordPost && gates.some((g) => g.code === coordPost) ? coordPost : null });
+      const empty = data?.shifts.find((s) => places[s.id]?.mode === 'POSTS' && !places[s.id].posts.some((c) => list.some((p) => p.code === c)));
+      if (empty) return toast(`Pilih minimal satu pos khusus untuk ${empty.name}`, 'error');
+      await api.put('/admin/roster/posts', {
+        posts: list.map((p) => ({ ...p, capacity: p.lot ? 1 : (p.capacity ?? 1), trusted: !p.lot && !!p.trusted, closeAt: p.closeAt || null })),
+        coordinatorPost: coordPost && gates.some((g) => g.code === coordPost) ? coordPost : null,
+        coverCoordinatorOff: cover,
+        placements: places,
+      });
       toast('Pos penempatan disimpan. Roster ke depan sudah dibagi ulang.');
       setDraft(null);
       setCoordDraft(undefined);
+      setCoverDraft(null);
+      setPlaceDraft(null);
       reload();
       onSaved();
     } catch (e) {
@@ -130,11 +164,12 @@ function PostsEditor({ onSaved }: { onSaved: () => void }) {
     <Card
       className="mt-4"
       title="Pos Penempatan (Plotting)"
-      subtitle="Pos pintu diisi satu orang secara bergilir (urutan = prioritas: bila petugas kurang, pos pintu paling bawah dikosongkan). Kelebihan orang dan petugas Shift Siang ditempatkan di pos bertanda Area Parkiran (lot). Tidak ada Cadangan. Petugas perempuan hanya di pos pintu."
+      subtitle="Atur jumlah orang tiap pos pintu, pos yang hanya boleh diisi petugas terpilih (pintu masuk, memegang uang), dan jam tutupnya. Pos petugas terpilih diisi lebih dulu, lalu sesuai urutan daftar: bila petugas kurang, pos paling bawah dikosongkan. Kelebihan orang dan petugas Shift Siang ditempatkan di pos bertanda Area Parkiran (lot). Tidak ada Cadangan. Petugas perempuan hanya di pos pintu."
     >
       <div className="space-y-2">
         {list.map((p, i) => (
-          <div key={i} className="grid grid-cols-[4.5rem_1fr_1fr_auto_auto] items-center gap-2">
+          <div key={i} className="rounded-xl p-2 ring-1 ring-slate-200">
+          <div className="grid grid-cols-[4.5rem_1fr_1fr_auto_auto] items-center gap-2">
             <Input value={p.code} maxLength={6} onChange={(e) => set(i, { code: e.target.value.toUpperCase() })} placeholder="Kode" />
             <Input value={p.area} onChange={(e) => set(i, { area: e.target.value })} placeholder="Area, mis. Lobi Cendrawasih" />
             <Input value={p.name} onChange={(e) => set(i, { name: e.target.value })} placeholder="Pos, mis. Pintu Keluar" />
@@ -146,12 +181,36 @@ function PostsEditor({ onSaved }: { onSaved: () => void }) {
               ✕
             </Button>
           </div>
+          {!p.lot && (
+            <div className="mt-2 flex flex-wrap items-center gap-x-5 gap-y-2 text-xs text-slate-600">
+              <label className="flex items-center gap-1.5">
+                Jumlah orang per shift
+                <Select className="!w-20 !py-1 text-xs" value={p.capacity ?? 1} onChange={(e) => set(i, { capacity: Number(e.target.value) })}>
+                  {[1, 2, 3, 4, 5].map((n) => (
+                    <option key={n} value={n}>
+                      {n}
+                    </option>
+                  ))}
+                </Select>
+              </label>
+              <label className="flex items-center gap-1.5" title="Daftar orangnya diatur di menu Petugas Khusus">
+                <input type="checkbox" checked={!!p.trusted} onChange={(e) => set(i, { trusted: e.target.checked })} />
+                Hanya petugas terpilih (uang & karcis)
+              </label>
+              <label className="flex items-center gap-1.5">
+                <input type="checkbox" checked={!!p.closeAt} onChange={(e) => set(i, { closeAt: e.target.checked ? '22:00' : null })} />
+                Tutup jam
+                <Input type="time" className="!w-28 !py-1 text-xs" disabled={!p.closeAt} value={p.closeAt ?? ''} onChange={(e) => e.target.value && set(i, { closeAt: e.target.value })} />
+              </label>
+            </div>
+          )}
+          </div>
         ))}
       </div>
       <div className="mt-4 rounded-xl bg-slate-50 p-3">
         <Field
           label="Pos yang dijaga Koordinator di pagi hari (Shift 1)"
-          hint="Petugas Shift 1 tidak ditempatkan di pos ini; Koordinator menjaganya sampai Shift 2 masuk (boleh ditukar dengan petugas Shift Siang). Saat Koordinator Off, pos ini kosong di pagi hari. Shift 2 tetap mengisinya."
+          hint="Petugas Shift 1 tidak ditempatkan di pos ini; Koordinator menjaganya sampai Shift 2 masuk (boleh ditukar dengan petugas Shift Siang). Shift 2 tetap mengisinya."
         >
           <Select value={coordPost ?? ''} onChange={(e) => setCoordDraft(e.target.value || null)}>
             <option value="">Tidak ada — Koordinator tidak menjaga pos</option>
@@ -162,6 +221,44 @@ function PostsEditor({ onSaved }: { onSaved: () => void }) {
             ))}
           </Select>
         </Field>
+        {coordPost && (
+          <label className="mt-2 flex items-center gap-2 text-sm">
+            <input type="checkbox" checked={cover} onChange={(e) => setCoverDraft(e.target.checked)} />
+            Saat Koordinator Off, pos ini diisi petugas Shift 1 (kalau tidak dicentang: kosong sampai Shift 2 masuk)
+          </label>
+        )}
+      </div>
+      <div className="mt-4 rounded-xl bg-slate-50 p-3">
+        <p className="text-sm font-semibold">Penempatan tiap shift</p>
+        <p className="mb-2 text-xs text-slate-500">Contoh: Shift Malam hanya menjaga pintu keluar Kasuari (KK), Shift Siang membantu area parkiran.</p>
+        <div className="space-y-2">
+          {(data?.shifts ?? []).map((s) => {
+            const v = places[s.id] ?? { mode: 'GATES' as const, posts: [] };
+            return (
+              <div key={s.id} className="flex flex-wrap items-center gap-2 text-sm">
+                <span className="w-44 font-medium">
+                  {s.name} <span className="text-xs font-normal text-slate-500">{s.startTime}–{s.endTime}</span>
+                </span>
+                <Select className="!w-64" value={v.mode} onChange={(e) => setPlace(s.id, { mode: e.target.value as Placement['mode'], posts: v.posts })}>
+                  <option value="GATES">Semua pos pintu, sisanya parkiran</option>
+                  <option value="LOT">Area parkiran saja</option>
+                  <option value="POSTS">Pos khusus…</option>
+                </Select>
+                {v.mode === 'POSTS' &&
+                  gates.map((p) => (
+                    <label key={p.code} className="flex items-center gap-1 text-xs">
+                      <input
+                        type="checkbox"
+                        checked={v.posts.includes(p.code)}
+                        onChange={(e) => setPlace(s.id, { mode: 'POSTS', posts: e.target.checked ? [...v.posts, p.code] : v.posts.filter((c) => c !== p.code) })}
+                      />
+                      {p.code}
+                    </label>
+                  ))}
+              </div>
+            );
+          })}
+        </div>
       </div>
       <div className="mt-3 flex flex-wrap justify-between gap-2">
         <div className="flex gap-2">
@@ -194,6 +291,8 @@ export default function RosterOtomatis() {
   const [weeks, setWeeks] = useState(RECOMMENDED_WEEKS);
   const [shift1Count, setShift1Count] = useState(3);
   const [siangCount, setSiangCount] = useState(2);
+  const [extraCounts, setExtraCounts] = useState<Record<number, number>>({});
+  const [extraFrom, setExtraFrom] = useState(TICKET_START > today ? TICKET_START : '');
   const [engine, setEngine] = useState<'SOLVER' | 'LAMA'>('SOLVER');
   const [preview, setPreview] = useState<Preview | null>(null);
   const [generating, setGenerating] = useState(false);
@@ -201,19 +300,22 @@ export default function RosterOtomatis() {
   const [genError, setGenError] = useState<string | null>(null);
   const [saved, setSaved] = useState<{ from: string; to: string } | null>(null);
 
-  useEffect(() => setPreview(null), [start, weeks, shift1Count, siangCount, engine]);
+  useEffect(() => setPreview(null), [start, weeks, shift1Count, siangCount, engine, extraCounts, extraFrom]);
 
   if (loading && !data) return <Loading />;
   if (!data) return <Alert>{error}</Alert>;
   const shiftById = new Map(data.shifts.map((s) => [s.id, s]));
+  const extras = data.shifts.filter((s) => data.extraIds.includes(s.id));
+  // Bawaan: Shift Malam 1 orang per hari, shift buatan sendiri 0
+  const extraCount = (s: { id: number; code: string }) => extraCounts[s.id] ?? (s.code === 'SHIFT_MALAM' ? 1 : 0);
   const shiftName = (id: number | null) => (id === null ? (data.siangId ? 'Digilir Shift 1 / Siang / 2' : 'Digilir Shift 1 / Shift 2') : (shiftById.get(id)?.name ?? '?'));
 
   async function saveRule() {
     if (!editing) return;
     setSavingRule(true);
     try {
-      const { userId, fixedShiftId, offDays, noShift1Days, noShift2Days, noSiangDays, female, active } = editing;
-      await api.put(`/admin/roster/rules/${userId}`, { fixedShiftId, offDays, noShift1Days, noShift2Days, noSiangDays, female, active });
+      const { userId, fixedShiftId, offDays, noShift1Days, noShift2Days, noSiangDays, female, active, blockedShiftIds } = editing;
+      await api.put(`/admin/roster/rules/${userId}`, { fixedShiftId, offDays, noShift1Days, noShift2Days, noSiangDays, female, active, blockedShiftIds });
       toast(`Aturan ${editing.fullName} disimpan`);
       setEditing(null);
       setPreview(null);
@@ -229,7 +331,7 @@ export default function RosterOtomatis() {
     setGenerating(true);
     setGenError(null);
     try {
-      setPreview(await api.post<Preview>('/admin/roster/generate', { start, weeks, shift1Count, siangCount: data!.siangId ? siangCount : 0, engine }));
+      setPreview(await api.post<Preview>('/admin/roster/generate', { start, weeks, shift1Count, siangCount: data!.siangId ? siangCount : 0, engine, extraCounts: Object.fromEntries(extras.map((s) => [s.id, extraCount(s)])), extraFrom: extraFrom || null }));
     } catch (e) {
       setGenError(errMsg(e));
     } finally {
@@ -238,7 +340,7 @@ export default function RosterOtomatis() {
   }
 
   async function apply() {
-    if (!preview) return;
+    if (!preview || !data) return;
     const ok = await confirm({
       title: 'Simpan roster otomatis?',
       message: (
@@ -276,8 +378,8 @@ export default function RosterOtomatis() {
     }
   }
 
-  const cellCls = (v: Cell) => (v === 'OFF' ? OFF_CLS : v === null ? EMPTY_CLS : shiftColorCls(shiftById.get(v)?.code));
-  const cellText = (v: Cell) => (v === 'OFF' ? 'Off' : v === data.shift1Id ? '1' : v === data.shift2Id ? '2' : v !== null && v === data.siangId ? 'Si' : v === null ? '·' : 'P');
+  const cellCls = (v: Cell) => (v === 'OFF' ? OFF_CLS : v === null ? EMPTY_CLS : '');
+  const cellText = (v: Cell) => (v === 'OFF' ? 'Off' : v === data.shift1Id ? '1' : v === data.shift2Id ? '2' : v !== null && v === data.siangId ? 'Si' : v === null ? '·' : shiftById.get(v)?.code === 'SHIFT_PENUH' ? 'P' : shiftById.get(v) ? shiftShort(shiftById.get(v)!).slice(0, 3) : '?');
 
   return (
     <>
@@ -285,11 +387,18 @@ export default function RosterOtomatis() {
         title="Roster Otomatis"
         subtitle="Buat roster beberapa minggu sekaligus (disarankan 7 minggu). Shift 1, Shift Siang, Shift 2, dan hari Off dibagi rata sesuai aturan tiap karyawan."
         actions={
-          <Link to="/app/roster">
-            <Button variant="secondary" icon="calendar">
-              Buka Roster Shift
-            </Button>
-          </Link>
+          <>
+            <Link to="/app/petugas-khusus">
+              <Button variant="secondary" icon="userCheck">
+                Petugas Khusus
+              </Button>
+            </Link>
+            <Link to="/app/roster">
+              <Button variant="secondary" icon="calendar">
+                Buka Roster Shift
+              </Button>
+            </Link>
+          </>
         }
       />
 
@@ -326,6 +435,10 @@ export default function RosterOtomatis() {
                     {r.offDays.length >= 4 && r.offDays.length < 7 && <div className="text-xs font-medium text-rose-700">Tidak boleh Off: {daysText(noOffDays(r.offDays))}</div>}
                   </Td>
                   <Td className="text-xs">
+                    {r.gateTrusted && <div className="font-medium text-emerald-700">Boleh pintu masuk</div>}
+                    {r.fixedShiftId === null && r.blockedShiftIds.some((id) => data.extraIds.includes(id)) && (
+                      <div className="text-slate-600">Tidak {r.blockedShiftIds.filter((id) => data.extraIds.includes(id)).map((id) => shiftById.get(id)?.name).join(', ')}</div>
+                    )}
                     {r.female && <div className="font-medium text-pink-700">Perempuan: pos pintu saja, tanpa Shift Siang</div>}
                     {r.noShift1Days.length > 0 && <div className="text-sky-700">Tidak Shift 1: {daysText(r.noShift1Days)}</div>}
                     {r.noShift2Days.length > 0 && <div className="text-violet-700">Tidak Shift 2: {daysText(r.noShift2Days)}</div>}
@@ -389,6 +502,31 @@ export default function RosterOtomatis() {
                 </Select>
               </Field>
             </div>
+            {extras.length > 0 && (
+              <div className="space-y-2 rounded-xl bg-slate-50 p-3">
+                <p className="text-sm font-semibold">Shift khusus</p>
+                {extras.map((s) => (
+                  <div key={s.id} className="flex items-center justify-between gap-2 text-sm">
+                    <span className="flex items-center gap-2">
+                      <span className="flex h-6 w-14 items-center justify-center rounded text-[10px] font-extrabold" style={shiftStyle(s)}>
+                        {shiftShort(s)}
+                      </span>
+                      {s.startTime}–{s.endTime}
+                    </span>
+                    <Select className="!w-28" value={extraCount(s)} onChange={(e) => setExtraCounts({ ...extraCounts, [s.id]: Number(e.target.value) })}>
+                      {[0, 1, 2, 3, 4, 5].map((n) => (
+                        <option key={n} value={n}>
+                          {n} orang
+                        </option>
+                      ))}
+                    </Select>
+                  </div>
+                ))}
+                <Field label="Shift khusus mulai tanggal" hint="Sebelum tanggal ini tidak dijadwalkan. Kosongkan bila berlaku sejak awal periode. Bila orangnya tetap, atur di Aturan Karyawan (Selalu Shift Malam); saat ia Off, sistem memilih penggantinya.">
+                  <Input type="date" value={extraFrom} onChange={(e) => setExtraFrom(e.target.value)} />
+                </Field>
+              </div>
+            )}
             <p className="text-xs text-slate-500">
               Periode: {fmtDate(start, false)} – {fmtDate(addDays(start, weeks * 7 - 1), false)} · 1 hari Off per orang per minggu · sisanya
               Shift 2 · Hari libur nasional dilewati.
@@ -420,7 +558,7 @@ export default function RosterOtomatis() {
           <Card
             className="mt-4"
             title="3. Pratinjau Roster"
-            subtitle={`${fmtDate(preview.start, false)} – ${fmtDate(preview.end, false)} · 1 = Shift 1, Si = Shift Siang, 2 = Shift 2, P = Shift Penuh, Off = libur pribadi`}
+            subtitle={`${fmtDate(preview.start, false)} – ${fmtDate(preview.end, false)} · 1 = Shift 1, Si = Shift Siang, 2 = Shift 2, P = Shift Penuh, ${extras.map((s) => `${shiftShort(s).slice(0, 3)} = ${s.name}, `).join('')}Off = libur pribadi`}
             actions={
               <div className="flex gap-2">
                 <Button variant="secondary" onClick={generate} loading={generating}>
@@ -509,7 +647,7 @@ export default function RosterOtomatis() {
                         const monday = new Date(`${preview.dates[i]}T00:00:00Z`).getUTCDay() === 1;
                         return (
                           <td key={i} className={cx('p-0.5', monday && 'border-l border-slate-200')}>
-                            <div style={v === 'OFF' ? OFF_STYLE : undefined} className={cx('flex h-9 w-8 flex-col items-center justify-center rounded font-extrabold leading-none', cellCls(v))}>
+                            <div style={v === 'OFF' ? OFF_STYLE : typeof v === 'number' ? shiftStyle(shiftById.get(v)) : undefined} className={cx('flex h-9 w-8 flex-col items-center justify-center rounded font-extrabold leading-none', cellCls(v))}>
                               {cellText(v)}
                               {post && <span className="mt-0.5 text-[9px] font-medium opacity-75">{post}</span>}
                             </div>
@@ -519,10 +657,10 @@ export default function RosterOtomatis() {
                     </tr>
                   ))}
                   <tr className="border-t border-slate-200 text-slate-500">
-                    <td className="sticky left-0 bg-white px-2 py-1">Jumlah Shift 1 / Siang / Shift 2</td>
+                    <td className="sticky left-0 bg-white px-2 py-1">Jumlah Shift 1 / Siang / Shift 2{extras.map((s) => ` / ${s.name}`).join('')}</td>
                     {preview.daily.map((d) => (
                       <td key={d.date} className="p-0.5 text-center text-[10px] leading-tight">
-                        {d.shift1}/{d.siang}/{d.shift2}
+                        {[d.shift1, d.siang, d.shift2, ...extras.map((s) => d.extra[s.id] ?? 0)].join('/')}
                       </td>
                     ))}
                   </tr>
@@ -578,7 +716,12 @@ export default function RosterOtomatis() {
                   <Th className="text-center">Shift 1</Th>
                   <Th className="text-center">Shift Siang</Th>
                   <Th className="text-center">Shift 2</Th>
-                  <Th className="text-center">Shift Penuh</Th>
+                  {extras.map((x) => (
+                    <Th key={x.id} className="text-center">
+                      {x.name}
+                    </Th>
+                  ))}
+                  <Th className="text-center">Shift tetap</Th>
                   <Th className="text-center">Off</Th>
                   <Th className="text-center">Off Sabtu/Minggu</Th>
                   <Th>Hari Off</Th>
@@ -593,6 +736,11 @@ export default function RosterOtomatis() {
                     <Td className="text-center">{s.shift1 || '—'}</Td>
                     <Td className="text-center">{s.siang || '—'}</Td>
                     <Td className="text-center">{s.shift2 || '—'}</Td>
+                    {extras.map((x) => (
+                      <Td key={x.id} className="text-center">
+                        {s.extra[x.id] || '—'}
+                      </Td>
+                    ))}
                     <Td className="text-center">{s.fixed || '—'}</Td>
                     <Td className="text-center">{s.off}</Td>
                     <Td className="text-center">{s.weekendOff}</Td>
@@ -629,7 +777,7 @@ export default function RosterOtomatis() {
                 onChange={(e) => setEditing({ ...editing, fixedShiftId: e.target.value ? Number(e.target.value) : null })}
               >
                 <option value="">{data.siangId ? 'Digilir Shift 1 / Shift Siang / Shift 2 (bergantian)' : 'Digilir Shift 1 / Shift 2 (bergantian)'}</option>
-                {data.shifts.map((s) => (
+                {data.shifts.filter((s) => s.active || s.id === editing.fixedShiftId).map((s) => (
                   <option key={s.id} value={s.id}>
                     Selalu {s.name} ({s.startTime}–{s.endTime})
                   </option>
@@ -662,6 +810,22 @@ export default function RosterOtomatis() {
                 {data.siangId && !editing.female && (
                   <Field label="Tidak bisa Shift Siang (14.00–21.00) pada hari" hint="Contoh: kuliah malam Senin, Selasa, Rabu, Jumat">
                     <DayToggles value={editing.noSiangDays} onChange={(v) => setEditing({ ...editing, noSiangDays: v })} tone="bg-teal-600 text-white ring-teal-600" />
+                  </Field>
+                )}
+                {extras.length > 0 && (
+                  <Field label="Shift khusus yang boleh" hint="Hilangkan centang bila orang ini tidak boleh mendapat giliran di shift itu">
+                    <div className="flex flex-wrap gap-4 text-sm">
+                      {extras.map((s) => (
+                        <label key={s.id} className="flex items-center gap-2">
+                          <input
+                            type="checkbox"
+                            checked={!editing.blockedShiftIds.includes(s.id)}
+                            onChange={(e) => setEditing({ ...editing, blockedShiftIds: e.target.checked ? editing.blockedShiftIds.filter((x) => x !== s.id) : [...editing.blockedShiftIds, s.id] })}
+                          />
+                          {s.name} ({s.startTime}–{s.endTime})
+                        </label>
+                      ))}
+                    </div>
                   </Field>
                 )}
               </>

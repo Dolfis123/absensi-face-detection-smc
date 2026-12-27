@@ -13,7 +13,18 @@ export class RosterInfeasible extends Error {
   }
 }
 
-type Code = 'S1' | 'S2' | 'SG' | 'FULL' | 'OFF' | null;
+/** 'X<id>' = shift khusus (mis. Shift Malam) */
+type Code = 'S1' | 'S2' | 'SG' | 'FULL' | 'OFF' | `X${number}` | null;
+
+/** Kebutuhan karyawan terpilih di pintu masuk per hari (aturan "sebaiknya": kekurangan dilaporkan, bukan digagalkan). */
+export interface TrustedNeed {
+  ids: number[];
+  s1: number;
+  s2: number;
+  /** Tambahan orang terpilih di Shift 1 saat Koordinator ini Off */
+  coordinatorIds: number[];
+  coordinatorSlots: number;
+}
 interface SolveResponse {
   status: 'OPTIMAL' | 'FEASIBLE' | 'INFEASIBLE' | 'UNKNOWN';
   cells?: Record<string, Code[]>;
@@ -23,16 +34,21 @@ interface SolveResponse {
 
 const weekday = (date: string) => new Date(`${date}T00:00:00Z`).getUTCDay();
 
-export async function solveRoster(employees: GenEmployee[], opt: Omit<GenOptions, 'seed'>): Promise<{ result: GenResult; status: string; wallTime: number }> {
+export async function solveRoster(employees: GenEmployee[], opt: Omit<GenOptions, 'seed'>, trusted: TrustedNeed | null = null): Promise<{ result: GenResult; status: string; wallTime: number }> {
   const dates = Array.from({ length: opt.weeks * 7 }, (_, i) => addDays(opt.start, i));
+  const extraIds = new Set((opt.extras ?? []).map((x) => x.shiftId));
   const code = (c: number | 'OFF' | null | undefined): Code =>
-    c === 'OFF' ? 'OFF' : c === opt.shift1Id ? 'S1' : c === opt.shift2Id ? 'S2' : opt.siangId !== null && c === opt.siangId ? 'SG' : typeof c === 'number' ? 'FULL' : null;
+    typeof c === 'number' && extraIds.has(c) ? `X${c}` : c === 'OFF' ? 'OFF' : c === opt.shift1Id ? 'S1' : c === opt.shift2Id ? 'S2' : opt.siangId !== null && c === opt.siangId ? 'SG' : typeof c === 'number' ? 'FULL' : null;
   const payload = {
-    employees: employees.map((e) => ({ id: e.id, fixed: e.fixedShiftId !== null, offDays: e.offDays, noShift1Days: e.noShift1Days, noShift2Days: e.noShift2Days, noSiangDays: e.noSiangDays })),
+    employees: employees.map((e) => ({ id: e.id, fixed: e.fixedShiftId !== null, fixedKey: e.fixedShiftId === null ? null : code(e.fixedShiftId) === 'FULL' ? `F${e.fixedShiftId}` : code(e.fixedShiftId), blocked: (e.blockedShiftIds ?? []).map((id) => `X${id}`), offDays: e.offDays, noShift1Days: e.noShift1Days, noShift2Days: e.noShift2Days, noSiangDays: e.noSiangDays })),
     dates: dates.map((date) => ({ date, weekday: weekday(date), holiday: opt.holidays.has(date) })),
     offPerWeek: opt.offPerWeek,
     shift1Count: opt.shift1Count,
     siangCount: opt.siangId !== null ? opt.siangCount : 0,
+    extras: (opt.extras ?? []).map((x) => ({ key: `X${x.shiftId}`, name: x.name, counts: x.counts })),
+    restPairs: (opt.restPairs ?? []).map(([a, b]) => [code(a), code(b)]),
+    groups: (opt.groups ?? []).map((g) => g.userIds),
+    trusted,
     prevDay: Object.fromEntries([...opt.prevDay].map(([id, c]) => [id, code(c)])),
     timeLimit: 15,
   };
@@ -61,6 +77,7 @@ export async function solveRoster(employees: GenEmployee[], opt: Omit<GenOptions
       else if (c === 'S1') row.set(dates[i], opt.shift1Id);
       else if (c === 'S2') row.set(dates[i], opt.shift2Id);
       else if (c === 'SG' && opt.siangId !== null) row.set(dates[i], opt.siangId);
+      else if (c?.startsWith('X')) row.set(dates[i], Number(c.slice(1)));
       else if (c === 'FULL' && e.fixedShiftId !== null) row.set(dates[i], e.fixedShiftId);
     });
     rows.set(e.id, row);

@@ -3,6 +3,7 @@
  * Perhitungan dibuat murni (tanpa database) supaya bisa diuji; route yang mengambil datanya.
  */
 import { AppSetting, sequelize, ShiftChangeLog } from '../models';
+import { shiftSpan, witNow } from '../utils/time';
 
 export interface ParkingSettings {
   /** Laporan per jam, stok karcis, setoran, dan serah terima shift */
@@ -15,6 +16,8 @@ export interface ParkingSettings {
   ticketAt: 'MASUK' | 'KELUAR';
   carLots: number;
   motorLots: number;
+  /** Tanggal mulai penarikan karcis: sebelum tanggal ini menu karcis belum terlihat petugas */
+  startDate: string;
 }
 
 export const DEFAULT_PARKING: ParkingSettings = {
@@ -25,6 +28,7 @@ export const DEFAULT_PARKING: ParkingSettings = {
   ticketAt: 'MASUK',
   carLots: 345,
   motorLots: 200,
+  startDate: '2027-01-01',
 };
 
 const KEY = 'parkingSettings';
@@ -46,6 +50,9 @@ export async function saveParkingSettings(next: ParkingSettings, actorId: number
     await ShiftChangeLog.create({ actorId, target: 'Pengaturan parkir', before, after: next }, { transaction });
   });
 }
+
+/** Modul karcis sudah berjalan untuk petugas? (diaktifkan dan sudah masuk tanggal mulai) */
+export const karcisRunning = (s: ParkingSettings) => s.karcisEnabled && witNow().date >= s.startDate;
 
 /** Pendapatan seharusnya = karcis terpakai × tarif. */
 export const revenueOf = (ticketCar: number, ticketMotor: number, rateCar: number, rateMotor: number) =>
@@ -148,10 +155,15 @@ export function summarizeDay(rows: CountRow[], s: ParkingSettings) {
   return { totals, mismatch, hourly, blocks, perPost };
 }
 
+/** Jam laporan satu shift: [from, to). Shift yang melewati tengah malam dilaporkan sampai jam 23 tanggal jadwalnya. */
+export function reportHours(startTime: string, endTime: string) {
+  const span = shiftSpan({ startTime, endTime });
+  return { from: Math.floor(span.start / 60), to: Math.min(24, Math.ceil(span.end / 60)) };
+}
+
 /** Jam-jam laporan yang wajib diisi petugas: dari jam mulai shift sampai jam yang sudah lewat. */
 export function expectedHours(startTime: string, endTime: string, nowMinutes: number): number[] {
-  const start = Number(startTime.slice(0, 2));
-  const end = Number(endTime.slice(0, 2)) + (endTime.slice(3, 5) !== '00' ? 1 : 0);
+  const { from: start, to: end } = reportHours(startTime, endTime);
   const out: number[] = [];
   // Laporan jam H wajib bila jam H sudah selesai (sekarang ≥ H+1:00)
   for (let h = start; h < end; h++) if (nowMinutes >= (h + 1) * 60) out.push(h);

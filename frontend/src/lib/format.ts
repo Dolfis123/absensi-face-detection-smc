@@ -98,23 +98,27 @@ export function haversine(lat1: number, lon1: number, lat2: number, lon2: number
   return 2 * 6_371_000 * Math.asin(Math.sqrt(a));
 }
 
-/**
- * Warna roster (sama dengan PDF & Excel): S1 kuning, S2 biru tua, PENUH ungu, OFF merah bergaris silang.
- * Warna menutup seluruh kotak supaya terbaca dari jauh dan tetap beda saat dicetak hitam-putih.
- */
-export function shiftColorCls(code?: string) {
-  switch (code) {
-    case 'SHIFT_1':
-      return 'bg-[#FACC15] text-gray-900';
-    case 'SHIFT_2':
-      return 'bg-[#1D4ED8] text-white';
-    case 'SHIFT_SIANG':
-      return 'bg-[#0D9488] text-white';
-    case 'SHIFT_PENUH':
-      return 'bg-[#7C3AED] text-white';
-    default:
-      return 'bg-orange-500 text-white';
-  }
+interface ShiftLook {
+  code: string;
+  name: string;
+  color?: string | null;
+  shortLabel?: string | null;
+}
+/** Warna bawaan (sama dengan server: PDF, Excel). Bisa diganti di Pengaturan Shift. */
+const SHIFT_COLOR: Record<string, string> = { SHIFT_1: '#FACC15', SHIFT_2: '#1D4ED8', SHIFT_SIANG: '#0D9488', SHIFT_PENUH: '#7C3AED', SHIFT_MALAM: '#111827' };
+export const shiftColor = (s?: Pick<ShiftLook, 'code' | 'color'>) => s?.color ?? SHIFT_COLOR[s?.code ?? ''] ?? '#F97316';
+/** Kotak shift berwarna penuh; tulisan hitam di warna terang, putih di warna gelap. */
+export function shiftStyle(s?: Pick<ShiftLook, 'code' | 'color'>) {
+  const fill = shiftColor(s);
+  const [r, g, b] = [1, 3, 5].map((i) => parseInt(fill.slice(i, i + 2), 16));
+  return { backgroundColor: fill, color: (r * 299 + g * 587 + b * 114) / 1000 >= 150 ? '#111827' : '#FFFFFF' };
+}
+/** Jam kerja dalam menit; selesai ≤ mulai = selesai besoknya (18:00–00:00 → 1080–1440). */
+export function shiftSpan(s: { startTime: string; endTime: string }) {
+  const m = (t: string) => Number(t.slice(0, 2)) * 60 + Number(t.slice(3, 5));
+  const start = m(s.startTime);
+  const end = m(s.endTime);
+  return { start, end: end <= start ? end + 1440 : end };
 }
 export const OFF_CLS = 'bg-[#DC2626] text-white';
 export const EMPTY_CLS = 'bg-white text-slate-400 ring-1 ring-inset ring-slate-200';
@@ -124,5 +128,6 @@ export const OFF_STYLE = {
     'linear-gradient(to top right, transparent calc(50% - 0.75px), rgba(255,255,255,.55) 50%, transparent calc(50% + 0.75px)),' +
     'linear-gradient(to top left, transparent calc(50% - 0.75px), rgba(255,255,255,.55) 50%, transparent calc(50% + 0.75px))',
 };
-/** Singkatan shift untuk sel roster: S1, S2, PENUH */
-export const shiftShort = (s: { code: string; name: string }) => (s.code === 'SHIFT_PENUH' ? 'PENUH' : s.code === 'SHIFT_SIANG' ? 'SIANG' : s.name.replace(/^Shift\s*/i, 'S').toUpperCase());
+const SHIFT_SHORT: Record<string, string> = { SHIFT_PENUH: 'PENUH', SHIFT_SIANG: 'SIANG', SHIFT_MALAM: 'MALAM' };
+/** Singkatan shift untuk sel roster: S1, S2, MALAM, … */
+export const shiftShort = (s: ShiftLook) => (s.shortLabel || SHIFT_SHORT[s.code] || s.name.replace(/^Shift\s*/i, 'S').slice(0, 6)).toUpperCase();

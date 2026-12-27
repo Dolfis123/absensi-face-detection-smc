@@ -36,6 +36,10 @@ export interface Shift {
   endTime: string;
   /** Toleransi terlambat khusus shift ini (menit); null = ikuti toleransi umum */
   lateToleranceMin?: number | null;
+  /** Warna (#RRGGBB) & singkatan di jadwal; null = bawaan */
+  color?: string | null;
+  shortLabel?: string | null;
+  active?: boolean;
   slots: { id: number; type: SlotType; windowStart: string; windowEnd: string }[];
   breakConfig: BreakConfig | null;
 }
