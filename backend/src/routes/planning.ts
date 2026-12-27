@@ -10,6 +10,7 @@ import { GenEmployee, generateBestRoster } from '../services/rosterGenerator';
 import { RosterInfeasible, SolverUnavailable, solveRoster, TrustedNeed } from '../services/rosterSolver';
 import { getGlobalLateTolerance, getLateTolerance, saveLateTolerance, setShiftLateTolerance } from '../services/settings';
 import { BASE_SHIFT_CODES, BreakInput, loadShifts, shiftStyle, SlotInput, slotDeadline, validateShiftTimes } from '../services/shiftService';
+import { planSiangSplit } from '../services/siangSwitch';
 import { ah, HttpError } from '../utils/http';
 import { addDays, DATE_RE, eachDate, hhmmToMinutes, minutesToHhmm, shiftSpan, witNow } from '../utils/time';
 
@@ -319,15 +320,16 @@ router.post(
     const { from, to } = rangeQuery.parse(req.body);
     const today = witNow().date;
     const dates = eachDate(from < today ? today : from, to);
-    const [employees, existing, holidays] = await Promise.all([
+    const [employees, existing, holidays, shifts] = await Promise.all([
       User.findAll({ where: { role: [...ATTENDEE_ROLES], isActive: true } }),
       EmployeeSchedule.findAll({ where: { date: { [Op.between]: [from, to] } } }),
       Holiday.findAll({ where: { date: { [Op.between]: [from, to] } } }),
+      loadShifts(),
     ]);
     const taken = new Set(existing.map((s) => `${s.userId}|${s.date}`));
     const holidaySet = new Set(holidays.map((h) => h.date));
     const rows = employees.flatMap((u) =>
-      u.defaultShiftId
+      u.defaultShiftId && shifts.get(u.defaultShiftId)?.active
         ? dates
             .filter((d) => !holidaySet.has(d) && !taken.has(`${u.id}|${d}`))
             .map((date) => ({ userId: u.id, date, shiftId: u.defaultShiftId! }))
@@ -479,6 +481,50 @@ router.put(
   }),
 );
 
+/**
+ * Matikan Shift Siang mulai tanggal `from`: jadwal Siang sejak tanggal itu dibagi ke Shift 1 dan Shift 2.
+ * Jadwal sebelum tanggal itu tetap Shift Siang dan tetap bisa diabsen. `dryRun` = hanya melihat hasilnya.
+ * Menyalakan lagi cukup lewat tanda Aktif di Pengaturan Shift.
+ */
+router.post(
+  '/shifts/siang/off',
+  adminOnly,
+  ah(async (req, res) => {
+    const { from, dryRun } = z.object({ from: z.string().regex(DATE_RE), dryRun: z.boolean().default(false) }).parse(req.body);
+    const today = witNow().date;
+    if (from <= today) throw new HttpError(400, 'Paling cepat mulai besok, supaya petugas yang sudah dijadwalkan hari ini tidak berubah shift mendadak');
+    if (from > addDays(today, 60)) throw new HttpError(400, 'Tanggal mulai paling lama 60 hari lagi');
+    const { rows, siang, s1, s2 } = await loadRules();
+    if (!siang) throw new HttpError(409, 'Shift Siang sudah nonaktif');
+    const fixed = rows.filter((r) => r.fixedShiftId === siang.id);
+    if (fixed.length) throw new HttpError(409, `${siang.name} masih menjadi shift tetap ${fixed.map((r) => r.fullName).join(', ')} di Aturan Karyawan. Ganti dulu`);
+    const [{ moves, warnings }, kept] = await Promise.all([
+      planSiangSplit(siang, s1, s2, from, rows),
+      EmployeeSchedule.count({ where: { shiftId: siang.id, date: { [Op.between]: [today, addDays(from, -1)] } } }),
+    ]);
+    const count = (id: number) => moves.filter((m) => m.toShiftId === id).length;
+    const result = { from, moves, warnings, kept, shift1: { id: s1.id, name: s1.name, count: count(s1.id) }, shift2: { id: s2.id, name: s2.name, count: count(s2.id) } };
+    if (dryRun) return res.json(result);
+    await sequelize.transaction(async (transaction) => {
+      for (const m of moves) {
+        await EmployeeSchedule.update({ shiftId: m.toShiftId, post: null, postLocked: false }, { where: { userId: m.userId, date: m.date, shiftId: siang.id }, transaction });
+      }
+      await siang.update({ active: false }, { transaction });
+      await ShiftChangeLog.create(
+        {
+          actorId: currentUser(req).id,
+          target: siang.name,
+          before: { notes: ['aktif'] },
+          after: { notes: [`Dinonaktifkan; ${moves.length} jadwal mulai ${from} dibagi: ${result.shift1.count} ke ${s1.name}, ${result.shift2.count} ke ${s2.name}`], detail: [...moves.map((m) => `${m.fullName} ${m.date} → ${m.toShiftId === s1.id ? s1.name : s2.name}`)] },
+        },
+        { transaction },
+      );
+    });
+    if (moves.length) await rebalancePlacements(moves[0].date, moves[moves.length - 1].date);
+    res.json(result);
+  }),
+);
+
 router.put(
   '/settings/late-tolerance',
   adminOnly,
@@ -619,7 +665,7 @@ router.post(
     const end = addDays(body.start, body.weeks * 7 - 1);
     const { rows, shifts: allShifts, s1, s2, siang, extras, duties } = await loadRules();
     const active = rows.filter((r) => r.active);
-    if (body.siangCount > 0 && !siang) throw new HttpError(400, 'Shift Siang belum ada di Pengaturan Shift');
+    if (body.siangCount > 0 && !siang) throw new HttpError(400, 'Shift Siang sedang nonaktif. Aktifkan dulu di Pengaturan Shift');
     if (active.length === 0) throw new HttpError(400, 'Belum ada karyawan yang ikut roster otomatis');
     const [holidays, prevRows, existing] = await Promise.all([
       Holiday.findAll({ where: { date: { [Op.between]: [body.start, end] } } }),

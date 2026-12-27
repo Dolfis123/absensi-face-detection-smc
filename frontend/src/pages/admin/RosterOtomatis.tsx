@@ -295,7 +295,7 @@ export default function RosterOtomatis() {
   const nextMonday = mondayOf(today) === today ? today : addDays(mondayOf(today), 7);
   const [start, setStart] = useState(nextMonday);
   const [weeks, setWeeks] = useState(RECOMMENDED_WEEKS);
-  const [shift1Count, setShift1Count] = useState(3);
+  const [shift1Pick, setShift1Count] = useState<number | null>(null);
   const [siangCount, setSiangCount] = useState(2);
   const [extraCounts, setExtraCounts] = useState<Record<number, number>>({});
   const [extraFrom, setExtraFrom] = useState(TICKET_START > today ? TICKET_START : '');
@@ -306,10 +306,12 @@ export default function RosterOtomatis() {
   const [genError, setGenError] = useState<string | null>(null);
   const [saved, setSaved] = useState<{ from: string; to: string } | null>(null);
 
-  useEffect(() => setPreview(null), [start, weeks, shift1Count, siangCount, engine, extraCounts, extraFrom]);
+  useEffect(() => setPreview(null), [start, weeks, shift1Pick, siangCount, engine, extraCounts, extraFrom]);
 
   if (loading && !data) return <Loading />;
   if (!data) return <Alert>{error}</Alert>;
+  // Tanpa Shift Siang, 2 orangnya dibagi: 1 menambah Shift 1, 1 menambah Shift 2 (sisanya otomatis Shift 2)
+  const shift1Count = shift1Pick ?? (data.siangId ? 3 : 4);
   const shiftById = new Map(data.shifts.map((s) => [s.id, s]));
   const extras = data.shifts.filter((s) => data.extraIds.includes(s.id));
   // Bawaan: Shift Malam 1 orang per hari, shift buatan sendiri 0
@@ -391,7 +393,7 @@ export default function RosterOtomatis() {
     <>
       <PageHeader
         title="Roster Otomatis"
-        subtitle="Buat roster beberapa minggu sekaligus (disarankan 7 minggu). Shift 1, Shift Siang, Shift 2, dan hari Off dibagi rata sesuai aturan tiap karyawan."
+        subtitle="Buat roster beberapa minggu sekaligus (disarankan 7 minggu). Shift dan hari Off dibagi rata sesuai aturan tiap karyawan."
         actions={
           <>
             <Link to="/app/petugas-khusus">
@@ -499,11 +501,11 @@ export default function RosterOtomatis() {
                   ))}
                 </Select>
               </Field>
-              <Field label="Shift Siang per hari" hint={data.siangId ? '14.00–21.00, khusus pria' : 'Shift Siang belum ada'}>
+              <Field label="Shift Siang per hari" hint={data.siangId ? '14.00–21.00, khusus pria' : 'Nyalakan lagi di Pengaturan Shift'}>
                 <Select value={data.siangId ? siangCount : 0} disabled={!data.siangId} onChange={(e) => setSiangCount(Number(e.target.value))}>
                   {[0, 1, 2, 3, 4].map((n) => (
                     <option key={n} value={n}>
-                      {n === 0 ? 'Tanpa Shift Siang' : `${n} orang`}
+                      {n === 0 ? (data.siangId ? 'Tanpa Shift Siang' : 'Dimatikan') : `${n} orang`}
                     </option>
                   ))}
                 </Select>
@@ -565,7 +567,7 @@ export default function RosterOtomatis() {
           <Card
             className="mt-4"
             title="3. Pratinjau Roster"
-            subtitle={`${fmtDate(preview.start, false)} – ${fmtDate(preview.end, false)} · 1 = Shift 1, Si = Shift Siang, 2 = Shift 2, P = Shift Penuh, ${extras.map((s) => `${shiftShort(s).slice(0, 3)} = ${s.name}, `).join('')}Off = libur pribadi`}
+            subtitle={`${fmtDate(preview.start, false)} – ${fmtDate(preview.end, false)} · 1 = Shift 1, ${data.siangId ? 'Si = Shift Siang, ' : ''}2 = Shift 2, P = Shift Penuh, ${extras.map((s) => `${shiftShort(s).slice(0, 3)} = ${s.name}, `).join('')}Off = libur pribadi`}
             actions={
               <div className="flex gap-2">
                 <Button variant="secondary" onClick={generate} loading={generating}>
@@ -664,10 +666,10 @@ export default function RosterOtomatis() {
                     </tr>
                   ))}
                   <tr className="border-t border-slate-200 text-slate-500">
-                    <td className="sticky left-0 bg-white px-2 py-1">Jumlah Shift 1 / Siang / Shift 2{extras.map((s) => ` / ${s.name}`).join('')}</td>
+                    <td className="sticky left-0 bg-white px-2 py-1">Jumlah Shift 1{data.siangId && ' / Siang'} / Shift 2{extras.map((s) => ` / ${s.name}`).join('')}</td>
                     {preview.daily.map((d) => (
                       <td key={d.date} className="p-0.5 text-center text-[10px] leading-tight">
-                        {[d.shift1, d.siang, d.shift2, ...extras.map((s) => d.extra[s.id] ?? 0)].join('/')}
+                        {[d.shift1, ...(data.siangId ? [d.siang] : []), d.shift2, ...extras.map((s) => d.extra[s.id] ?? 0)].join('/')}
                       </td>
                     ))}
                   </tr>
@@ -721,7 +723,7 @@ export default function RosterOtomatis() {
                 <tr>
                   <Th>Karyawan</Th>
                   <Th className="text-center">Shift 1</Th>
-                  <Th className="text-center">Shift Siang</Th>
+                  {data.siangId && <Th className="text-center">Shift Siang</Th>}
                   <Th className="text-center">Shift 2</Th>
                   {extras.map((x) => (
                     <Th key={x.id} className="text-center">
@@ -741,7 +743,7 @@ export default function RosterOtomatis() {
                   <tr key={s.userId}>
                     <Td className="font-medium">{s.name}</Td>
                     <Td className="text-center">{s.shift1 || '—'}</Td>
-                    <Td className="text-center">{s.siang || '—'}</Td>
+                    {data.siangId && <Td className="text-center">{s.siang || '—'}</Td>}
                     <Td className="text-center">{s.shift2 || '—'}</Td>
                     {extras.map((x) => (
                       <Td key={x.id} className="text-center">

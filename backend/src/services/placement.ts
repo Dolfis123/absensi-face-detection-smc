@@ -122,7 +122,17 @@ export async function getShiftPlacements(shifts: Pick<Shift, 'id' | 'code'>[], p
     }),
   );
 }
-export const saveShiftPlacements = (v: Record<string, ShiftPlacement>) => AppSetting.upsert({ key: SHIFT_PLACEMENT_KEY, value: JSON.stringify(v) });
+/** Shift yang tidak dikirim (sedang nonaktif) tetap menyimpan pengaturannya untuk saat diaktifkan lagi. */
+export async function saveShiftPlacements(v: Record<string, ShiftPlacement>) {
+  const row = await AppSetting.findByPk(SHIFT_PLACEMENT_KEY);
+  let saved: Record<string, ShiftPlacement> = {};
+  try {
+    saved = row ? (JSON.parse(row.value) as Record<string, ShiftPlacement>) : {};
+  } catch {
+    /* isian lama rusak: mulai baru */
+  }
+  await AppSetting.upsert({ key: SHIFT_PLACEMENT_KEY, value: JSON.stringify({ ...saved, ...v }) });
+}
 
 export async function savePosts(posts: Post[], actorId: number) {
   const before = await getPosts();

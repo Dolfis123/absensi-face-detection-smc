@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { useLoad } from '../../components/attendance';
 import { useFeedback } from '../../components/feedback';
+import { MatikanSiang } from '../../components/MatikanSiang';
 import { Icon } from '../../components/icons';
 import { Alert, Avatar, Button, Card, cx, Empty, Field, Input, Loading, Modal, PageHeader } from '../../components/ui';
 import { api, BreakConfig, errMsg, Shift, SlotType } from '../../lib/api';
@@ -199,6 +200,7 @@ function ShiftEditor({ shift, tolerance: globalTolerance, onSaved }: { shift: Sh
   const tolerance = draft.lateToleranceMin ?? globalTolerance;
   const masukSlot = draft.slots.find((s) => s.type === 'MASUK');
   const [saving, setSaving] = useState(false);
+  const [turnOff, setTurnOff] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const { toast, confirm } = useFeedback();
   const dirty = JSON.stringify(draft) !== JSON.stringify(original);
@@ -274,10 +276,23 @@ function ShiftEditor({ shift, tolerance: globalTolerance, onSaved }: { shift: Sh
         <ColorField value={draft.color} onChange={(color) => setDraft({ ...draft, color })} />
         {!['SHIFT_1', 'SHIFT_2'].includes(shift.code) && (
           <label className="flex items-center gap-2 text-sm">
-            <input type="checkbox" checked={draft.active} onChange={(e) => setDraft({ ...draft, active: e.target.checked })} />
+            <input type="checkbox" checked={draft.active} onChange={(e) => (shift.code === 'SHIFT_SIANG' && original.active && !e.target.checked ? setTurnOff(true) : setDraft({ ...draft, active: e.target.checked }))} />
             Aktif (bisa dipilih di roster)
           </label>
         )}
+        {shift.code === 'SHIFT_SIANG' && (
+          <p className="!mt-1 text-xs text-slate-500">
+            {original.active ? 'Hilangkan centang untuk mematikan: petugasnya dibagi ke Shift 1 dan Shift 2.' : 'Sedang dimatikan. Centang lalu Simpan untuk memakainya lagi di roster berikutnya.'}
+          </p>
+        )}
+        <MatikanSiang
+          open={turnOff}
+          onClose={() => setTurnOff(false)}
+          onDone={() => {
+            setTurnOff(false);
+            onSaved();
+          }}
+        />
         <div className="grid grid-cols-2 gap-3 sm:max-w-sm">
           <Field label="Jam mulai kerja">
             <Input type="time" value={draft.startTime} onChange={(e) => e.target.value && setDraft({ ...draft, startTime: e.target.value })} />
