@@ -13,9 +13,12 @@ interface Duties {
   gateTrusted: number[];
   collectors: number[];
   groups: Group[];
+  /** Hanya boleh di pos ini; tidak ada / kosong = semua pos */
+  allowedPosts: Record<string, string[]>;
 }
 interface DutiesResponse extends Duties {
   employees: { id: number; fullName: string; nik: string; role: Role }[];
+  posts: { code: string; area: string; name: string }[];
   trustedPosts: { code: string; area: string; name: string; capacity?: number }[];
 }
 const toggle = (xs: number[], id: number) => (xs.includes(id) ? xs.filter((x) => x !== id) : [...xs, id]);
@@ -26,12 +29,20 @@ export default function PetugasKhusus() {
   const { data, error, loading, reload } = useLoad(() => api.get<DutiesResponse>('/admin/roster/duties'));
   const [draft, setDraft] = useState<Duties | null>(null);
   const [saving, setSaving] = useState(false);
-  const saved = useMemo<Duties>(() => ({ gateTrusted: data?.gateTrusted ?? [], collectors: data?.collectors ?? [], groups: data?.groups ?? [] }), [data]);
+  const saved = useMemo<Duties>(() => ({ gateTrusted: data?.gateTrusted ?? [], collectors: data?.collectors ?? [], groups: data?.groups ?? [], allowedPosts: data?.allowedPosts ?? {} }), [data]);
   if (loading && !data) return <Loading />;
   if (!data) return <Alert>{error}</Alert>;
   const v = draft ?? saved;
   const set = (patch: Partial<Duties>) => setDraft({ ...v, ...patch });
   const setGroup = (i: number, patch: Partial<Group>) => set({ groups: v.groups.map((g, j) => (j === i ? { ...g, ...patch } : g)) });
+  const allCodes = data.posts.map((p) => p.code);
+  const postsOf = (id: number) => (v.allowedPosts[id]?.length ? v.allowedPosts[id] : allCodes);
+  const togglePost = (id: number, code: string) => {
+    const now = postsOf(id);
+    const next = allCodes.filter((c) => (c === code ? !now.includes(c) : now.includes(c)));
+    if (next.length === 0) return toast('Minimal satu pos harus dipilih', 'error');
+    set({ allowedPosts: { ...v.allowedPosts, [id]: next.length === allCodes.length ? [] : next } });
+  };
   const small = v.groups.find((g) => g.userIds.length < 2 || !g.name.trim());
 
   async function save() {
@@ -66,6 +77,47 @@ export default function PetugasKhusus() {
           </div>
         }
       />
+      <Card
+        className="mb-4"
+        title="Pos yang boleh dijaga"
+        subtitle="Klik pos untuk mematikan atau menyalakannya. Karyawan tidak akan pernah ditempatkan di pos yang dimatikan, dan tidak mendapat shift yang tidak punya pos untuknya."
+      >
+        <div className="divide-y divide-slate-100">
+          {data.employees.map((e) => {
+            const now = postsOf(e.id);
+            return (
+              <div key={e.id} className="flex flex-wrap items-center gap-x-4 gap-y-2 py-2.5">
+                <div className="w-full text-sm font-medium sm:w-56">
+                  {e.fullName}
+                  {e.role === 'KOORDINATOR' && <span className="font-normal text-slate-500"> (Koordinator)</span>}
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {data.posts.map((p) => {
+                    const on = now.includes(p.code);
+                    return (
+                      <button
+                        key={p.code}
+                        type="button"
+                        aria-pressed={on}
+                        aria-label={`${e.fullName} boleh di ${p.code}`}
+                        title={`${p.area} — ${p.name}`}
+                        onClick={() => togglePost(e.id, p.code)}
+                        className={cx('rounded-lg px-3 py-1.5 text-xs font-semibold ring-1 transition', on ? 'bg-brand-600 text-white ring-brand-600' : 'bg-white text-slate-400 line-through ring-slate-200 hover:bg-slate-50')}
+                      >
+                        {p.code}
+                      </button>
+                    );
+                  })}
+                </div>
+                <span className="text-xs text-slate-500">{now.length === allCodes.length ? 'Semua pos' : `Hanya ${now.join(' / ')}`}</span>
+              </div>
+            );
+          })}
+        </div>
+        <p className="mt-3 text-xs text-slate-500">
+          {data.posts.map((p) => `${p.code} = ${p.name} ${p.area.replace(/\s*—.*$/, '').replace(/^Lobi\s+/i, '')}`).join(' · ')}. Pilihan untuk Koordinator berlaku bila posnya diatur bergilir di Roster Otomatis.
+        </p>
+      </Card>
       <div className="grid gap-4 xl:grid-cols-2">
         <Card title="Pintu masuk & karcis" subtitle="Centang karyawan yang dipercaya. Pintu keluar dan area parkiran tetap boleh diisi semua karyawan.">
           <Table>

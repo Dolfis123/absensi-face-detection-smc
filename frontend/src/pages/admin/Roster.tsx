@@ -87,7 +87,7 @@ export default function Roster() {
       const clashes = e instanceof ApiError ? (e.details?.clashes as string[] | undefined) : undefined;
       if (clashes?.length) {
         const ok = await confirm({
-          title: 'Ada petugas yang tidak boleh satu shift',
+          title: 'Jadwal ini melanggar aturan petugas',
           message: (
             <>
               <ul className="mb-2 max-h-48 list-disc overflow-y-auto pl-4">

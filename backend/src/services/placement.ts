@@ -4,9 +4,12 @@
  * - Daftar pos disimpan di app_settings (bisa diubah Super Admin/Koordinator).
  * - Setiap hari, petugas satu shift mengisi pos pintu: pos bertanda "petugas terpilih" (pintu masuk) dulu,
  *   lalu sesuai urutan daftar; orang ke-2 dst. mengisi pos yang jumlah orangnya > 1; kelebihannya ke
- *   area parkiran (pos lot), TIDAK ada Cadangan. Koordinator tidak diplot.
+ *   area parkiran (pos lot), TIDAK ada Cadangan. Koordinator menjaga satu pos tetap, atau ikut digilir
+ *   bersama petugas Shift 1 (COORDINATOR_AUTO).
  * - Pos "petugas terpilih" hanya untuk karyawan yang ditandai di menu Petugas Khusus. Bila yang terpilih
  *   kurang, pos itu dibiarkan kosong (diperingatkan), bukan diisi orang lain.
+ * - Karyawan dengan "pos yang boleh" (menu Petugas Khusus) TIDAK PERNAH ditempatkan di pos lain. Bila tempatnya
+ *   penuh, ia menjadi orang tambahan di pos yang boleh.
  * - Petugas perempuan hanya di pos pintu (tidak di area parkiran).
  * - Tiap shift punya cara penempatan sendiri (bisa diubah): pos pintu, area parkiran saja (bawaan Shift
  *   Siang), atau pos khusus (bawaan Shift Malam: Pintu Keluar Kasuari).
@@ -16,7 +19,7 @@
 import { Op } from 'sequelize';
 import { AppSetting, EmployeeSchedule, RosterRule, Shift, ShiftChangeLog, User, sequelize } from '../models';
 import { addDays } from '../utils/time';
-import { getDuties } from './duties';
+import { clashesAfter, getDuties } from './duties';
 
 export interface Post {
   code: string;
@@ -42,6 +45,8 @@ const POSTS_KEY = 'rosterPosts';
 const COORD_POST_KEY = 'rosterCoordinatorPost';
 /** Bawaan: Pintu Masuk Kasuari (KM) dijaga Koordinator di pagi hari */
 export const DEFAULT_COORDINATOR_POST = 'KM';
+/** Nilai pengaturan pos Koordinator: ikut digilir di semua pos bersama petugas Shift 1 */
+export const COORDINATOR_AUTO = '*';
 export const DEFAULT_POSTS: Post[] = [
   { code: 'CK', area: 'Lobi Cendrawasih', name: 'Pintu Keluar', closeAt: '22:00' },
   { code: 'CM', area: 'Lobi Cendrawasih', name: 'Pintu Masuk', trusted: true },
@@ -84,6 +89,8 @@ export async function getCoordinatorPost(posts?: Post[]): Promise<string | null>
   // Hanya berlaku bila pos itu masih ada dan merupakan pos pintu (bukan area parkiran)
   return code && list.some((p) => p.code === code && !p.lot) ? code : null;
 }
+
+export const isCoordinatorAuto = async () => (await AppSetting.findByPk(COORD_POST_KEY))?.value === COORDINATOR_AUTO;
 
 export async function saveCoordinatorPost(code: string | null) {
   await AppSetting.upsert({ key: COORD_POST_KEY, value: code ?? '' });
@@ -145,6 +152,8 @@ export interface GroupRules {
   trusted?: Set<number> | null;
   /** Pos pintu yang tidak diisi kelompok ini (mis. dijaga Koordinator di pagi hari) */
   skip?: string | null;
+  /** Karyawan yang hanya boleh di pos tertentu (id → kode pos) */
+  allowed?: Map<number, string[]>;
 }
 
 /**
@@ -160,7 +169,9 @@ export function gateSlots(people: number[], posts: Post[], rules: GroupRules): s
   const active = rules.trusted ?? null;
   const gates = posts.filter((p) => !p.lot && p.code !== rules.skip && (!rules.only || rules.only.includes(p.code)));
   const needsTrusted = (p: Post) => !!p.trusted && active !== null;
-  let trustedLeft = active ? people.filter((id) => active.has(id)).length : 0;
+  const entrance = new Set(posts.filter((p) => p.trusted && !p.lot).map((p) => p.code));
+  const canEntrance = (id: number) => !rules.allowed?.has(id) || rules.allowed.get(id)!.some((c) => entrance.has(c));
+  let trustedLeft = active ? people.filter((id) => active.has(id) && canEntrance(id)).length : 0;
   const slots: string[] = [];
   for (let round = 1; round <= Math.max(1, ...gates.map((p) => p.capacity ?? 1)); round++) {
     const open = gates.filter((p) => (p.capacity ?? 1) >= round);
@@ -177,6 +188,21 @@ export function gateSlots(people: number[], posts: Post[], rules: GroupRules): s
 }
 
 export function assignGroup(people: number[], posts: Post[], history: History, last: Map<number, string | null>, rules: GroupRules = { female: new Set() }): Map<number, string> {
+  // Yang tidak kebagian pos yang boleh baginya menjadi orang tambahan di sana; sisanya dibagi ulang tanpa dia
+  const added = new Map<number, string>();
+  let rest = people;
+  for (;;) {
+    const out = divideGroup(rest, posts, history, last, rules);
+    const stuck = rest.find((p) => rules.allowed?.has(p) && !rules.allowed.get(p)!.includes(out.get(p)!));
+    if (stuck === undefined) return new Map([...out, ...added]);
+    const crowd = (code: string) => [...out.entries(), ...added.entries()].filter(([p, c]) => p !== stuck && c === code).length + (rules.skip === code ? 1 : 0);
+    const score = (code: string) => crowd(code) * 1000 + (history.get(stuck)?.get(code) ?? 0) * 10 + (last.get(stuck) === code ? 6 : 0);
+    added.set(stuck, [...rules.allowed!.get(stuck)!].sort((a, b) => score(a) - score(b))[0]);
+    rest = rest.filter((p) => p !== stuck);
+  }
+}
+
+function divideGroup(people: number[], posts: Post[], history: History, last: Map<number, string | null>, rules: GroupRules): Map<number, string> {
   const n = people.length;
   const lots = posts.filter((p) => p.lot).map((p) => p.code);
   const extra = (k: number) => (lots.length ? lots[k % lots.length] : RESERVE.code);
@@ -186,6 +212,7 @@ export function assignGroup(people: number[], posts: Post[], history: History, l
   const trustedPosts = new Set(rules.trusted ? posts.filter((p) => p.trusted && !p.lot).map((p) => p.code) : []);
   const isLot = (slot: string) => slot === RESERVE.code || lots.includes(slot);
   const cost = (p: number, slot: string) =>
+    (rules.allowed?.has(p) && !rules.allowed.get(p)!.includes(slot) ? 10_000_000 : 0) + // hanya di pos yang boleh
     (trustedPosts.has(slot) && !rules.trusted!.has(p) ? 100_000 : 0) + // pintu masuk hanya petugas terpilih
     (rules.female.has(p) && isLot(slot) ? 1000 : 0) + // perempuan tidak di area parkiran
     (history.get(p)?.get(slot) ?? 0) * 10 +
@@ -240,6 +267,8 @@ export interface PlacementRules {
   /** Shift pagi tempat Koordinator menjaga pos `coordinatorPost` */
   shift1Id?: number | null;
   coordinatorPost?: string | null;
+  /** Karyawan yang hanya boleh di pos tertentu (id → kode pos) */
+  allowed?: Map<number, string[]>;
 }
 
 function groupRulesFor(rules: PlacementRules, shiftId: number, date: string): GroupRules {
@@ -251,6 +280,7 @@ function groupRulesFor(rules: PlacementRules, shiftId: number, date: string): Gr
     only: how?.mode === 'POSTS' ? how.posts : undefined,
     skip: coordinatorGuards ? (rules.coordinatorPost ?? null) : null,
     trusted: rules.trusted ?? null,
+    allowed: rules.allowed,
   };
 }
 
@@ -275,6 +305,39 @@ export function entranceGaps(days: PlacementDay[], posts: Post[], placement: Map
     }
   }
   return out;
+}
+
+/** Pos pintu yang terisi lebih dari jatahnya karena yang hanya boleh di sana terlalu banyak dalam satu shift. */
+export function crowdedPosts(days: PlacementDay[], posts: Post[], placement: Map<string, string>, rules: PlacementRules): PostGap[] {
+  const out: PostGap[] = [];
+  for (const day of days) {
+    for (const g of day.groups) {
+      const skip = groupRulesFor(rules, g.shiftId, day.date).skip;
+      for (const p of posts.filter((x) => !x.lot)) {
+        const extra = g.ids.filter((id) => placement.get(`${id}|${day.date}`) === p.code).length + (skip === p.code ? 1 : 0) - (p.capacity ?? 1);
+        if (extra > 0) out.push({ date: day.date, shiftId: g.shiftId, post: p.code, missing: extra });
+      }
+    }
+  }
+  return out;
+}
+
+/** Apakah shift ini punya pos yang boleh untuk orang itu? (mis. Shift Malam hanya KK: tidak untuk yang hanya boleh CM/KM) */
+export function shiftFits(shiftId: number, allowed: string[] | undefined, posts: Post[], placements?: Map<number, ShiftPlacement>) {
+  if (!allowed) return true;
+  const how = placements?.get(shiftId);
+  if (how?.mode === 'POSTS') return how.posts.some((c) => allowed.includes(c));
+  if (how?.mode === 'LOT' && posts.some((p) => p.lot)) return posts.some((p) => p.lot && allowed.includes(p.code));
+  return true;
+}
+
+/** Pelanggaran akibat perubahan jadwal manual: kelompok satu shift, atau shift yang tidak punya pos yang boleh untuk orangnya. */
+export async function ruleClashes(changes: { userId: number; date: string; shiftId: number | null | undefined }[], shiftName: (id: number) => string) {
+  const [groups, posts, { rules }] = await Promise.all([clashesAfter(changes, shiftName), getPosts(), placementRules()]);
+  const wrong = changes.filter((c) => typeof c.shiftId === 'number' && !shiftFits(c.shiftId, rules.allowed?.get(c.userId), posts, rules.placements));
+  if (!wrong.length) return groups;
+  const names = new Map((await User.findAll({ where: { id: [...new Set(wrong.map((c) => c.userId))] }, attributes: ['id', 'fullName'] })).map((u) => [u.id, u.fullName]));
+  return [...groups, ...wrong.map((c) => `${c.date}: ${names.get(c.userId) ?? '?'} hanya boleh di pos ${rules.allowed!.get(c.userId)!.join(' / ')}, sedangkan ${shiftName(c.shiftId as number)} tidak mengisi pos itu`)];
 }
 
 /** Membagi pos untuk beberapa hari berurutan; riwayat ikut diperbarui hari demi hari. */
@@ -323,23 +386,42 @@ export async function loadHistory(from: string) {
 /** Siapa saja yang tidak diplot (koordinator), petugas perempuan, petugas terpilih, dan cara penempatan tiap shift. */
 export async function placementRules() {
   const posts = await getPosts();
-  const [coordinators, women, shifts, coordinatorPost, duties, cover] = await Promise.all([
+  const [coordinators, women, shifts, coordinatorPost, duties, cover, auto] = await Promise.all([
     User.findAll({ where: { role: 'KOORDINATOR', isActive: true }, attributes: ['id'] }),
     RosterRule.findAll({ where: { female: true }, attributes: ['userId'] }),
     Shift.findAll({ attributes: ['id', 'code'] }),
     getCoordinatorPost(posts),
     getDuties(),
     getCoverCoordinatorOff(),
+    isCoordinatorAuto(),
   ]);
   const shift1 = shifts.find((s) => s.code === 'SHIFT_1');
   const skip = new Set(coordinators.map((u) => u.id));
+  const full = shifts.find((s) => s.code === 'SHIFT_PENUH');
+  const codes = new Set(posts.map((p) => p.code));
+  const allowed = new Map(
+    Object.entries(duties.allowedPosts)
+      .map(([id, list]): [number, string[]] => [Number(id), list.filter((c) => codes.has(c))])
+      .filter(([, list]) => list.length > 0),
+  );
+  // Koordinator dan yang hanya boleh di pintu masuk otomatis termasuk petugas terpilih
+  const entranceOnly = [...allowed].filter(([, list]) => list.every((c) => posts.some((p) => p.code === c && p.trusted))).map(([id]) => id);
+  const trusted = duties.gateTrusted.length ? new Set([...duties.gateTrusted, ...entranceOnly, ...(auto ? skip : [])]) : null;
   return {
-    plotted: (userId: number) => !skip.has(userId),
+    plotted: (userId: number) => auto || !skip.has(userId),
+    /** Koordinator ikut digilir di semua pos */
+    coordinatorAuto: auto,
+    /** Shift tempat orang ini ikut dibagi posnya: Koordinator di Shift Penuh berjaga bersama petugas Shift 1 */
+    plotShift: (userId: number, shiftId: number) => (auto && skip.has(userId) && shiftId === full?.id && shift1 ? shift1.id : shiftId),
+    /** Koordinator baru mulai digilir: riwayat panjang di satu pos dibatasi supaya pos itu tidak dihindari berbulan-bulan */
+    softenHistory: (history: History) => {
+      if (auto) for (const id of skip) for (const [code, n] of history.get(id) ?? []) history.get(id)!.set(code, Math.min(n, 7));
+    },
     /** Koordinator yang jadwalnya menentukan pos pagi; kosong = aturan "saat Koordinator Off" tidak dipakai */
     coordinatorIds: cover && coordinators.length > 0 ? coordinators.map((u) => u.id) : [],
     /** Pos Koordinator pada hari ia bekerja (dicatat di roster supaya tampil di PDF & teks WhatsApp) */
     coordinatorPostOf: (shiftId: number | null) => (shiftId !== null ? coordinatorPost : null),
-    rules: { female: new Set(women.map((r) => r.userId)), placements: await getShiftPlacements(shifts, posts), trusted: duties.gateTrusted.length ? new Set(duties.gateTrusted) : null, shift1Id: shift1?.id ?? null, coordinatorPost } as PlacementRules,
+    rules: { female: new Set(women.map((r) => r.userId)), placements: await getShiftPlacements(shifts, posts), trusted, allowed, shift1Id: shift1?.id ?? null, coordinatorPost } as PlacementRules,
   };
 }
 
@@ -352,16 +434,17 @@ export function groupsOf(entries: { userId: number; shiftId: number }[]) {
 
 /** Hitung ulang penempatan untuk roster tersimpan pada rentang tanggal (dipanggil setiap roster berubah). */
 export async function rebalancePlacements(from: string, to: string) {
-  const [posts, { plotted, rules, coordinatorPostOf, coordinatorIds }, schedules, start] = await Promise.all([
+  const [posts, { plotted, plotShift, softenHistory, rules, coordinatorPostOf, coordinatorIds }, schedules, start] = await Promise.all([
     getPosts(),
     placementRules(),
     EmployeeSchedule.findAll({ where: { date: { [Op.between]: [from, to] } } }),
     loadHistory(from),
   ]);
+  softenHistory(start.history);
   const byDate = new Map<string, { userId: number; shiftId: number }[]>();
   for (const s of schedules) {
     if (s.shiftId === null || !plotted(s.userId)) continue;
-    byDate.set(s.date, [...(byDate.get(s.date) ?? []), { userId: s.userId, shiftId: s.shiftId }]);
+    byDate.set(s.date, [...(byDate.get(s.date) ?? []), { userId: s.userId, shiftId: plotShift(s.userId, s.shiftId) }]);
   }
   if (coordinatorIds.length) {
     // Hanya hari yang Koordinator-nya jelas Off (ada barisnya) yang diisi Shift 1

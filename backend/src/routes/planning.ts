@@ -3,9 +3,9 @@ import { Op } from 'sequelize';
 import { z } from 'zod';
 import { currentUser, requireRole } from '../middleware/auth';
 import { ATTENDEE_ROLES, Attendance, EmployeeSchedule, Holiday, RosterRule, SLOT_TYPES, Shift, ShiftBreak, ShiftChangeLog, ShiftMove, ShiftSlot, User, sequelize } from '../models';
-import { assignPlacements, DEFAULT_POSTS, entranceGaps, getCoordinatorPost, getCoverCoordinatorOff, getPosts, getShiftPlacements, groupsOf, loadHistory, PlacementDay, placementRules, rebalancePlacements, saveCoordinatorPost, saveCoverCoordinatorOff, savePosts, saveShiftPlacements } from '../services/placement';
+import { assignPlacements, COORDINATOR_AUTO, crowdedPosts, isCoordinatorAuto, ruleClashes, shiftFits, DEFAULT_POSTS, entranceGaps, getCoordinatorPost, getCoverCoordinatorOff, getPosts, getShiftPlacements, groupsOf, loadHistory, PlacementDay, placementRules, rebalancePlacements, saveCoordinatorPost, saveCoverCoordinatorOff, savePosts, saveShiftPlacements } from '../services/placement';
 import { buildWhatsappText, loadRosterData, sendRosterPdf, sendRosterXlsx } from '../services/rosterExport';
-import { clashesAfter, getDuties, saveDuties, saveDutiesLogged } from '../services/duties';
+import { getDuties, saveDuties, saveDutiesLogged } from '../services/duties';
 import { GenEmployee, generateBestRoster } from '../services/rosterGenerator';
 import { RosterInfeasible, SolverUnavailable, solveRoster, TrustedNeed } from '../services/rosterSolver';
 import { getGlobalLateTolerance, getLateTolerance, saveLateTolerance, setShiftLateTolerance } from '../services/settings';
@@ -127,9 +127,9 @@ router.put(
     const label = (v: number | null | undefined) => (v === undefined ? 'kosong' : v === null ? 'Off' : (shifts.get(v)?.name ?? '?'));
     const off = changes.find((c) => typeof c.to === 'number' && shifts.get(c.to)?.active === false);
     if (off) throw new HttpError(400, `${label(off.to)} sedang nonaktif. Aktifkan dulu di Pengaturan Shift`);
-    const clashes = await clashesAfter(changes.map((c) => ({ userId: c.userId, date: c.date, shiftId: c.to })), (id) => label(id));
+    const clashes = await ruleClashes(changes.map((c) => ({ userId: c.userId, date: c.date, shiftId: c.to })), (id) => label(id));
     if (clashes.length > 0 && !force) {
-      throw new HttpError(409, `Ada petugas yang tidak boleh satu shift tetapi dijadwalkan bersama: ${clashes.slice(0, 5).join('; ')}${clashes.length > 5 ? `; dan ${clashes.length - 5} lainnya` : ''}`, { clashes });
+      throw new HttpError(409, `Jadwal ini melanggar aturan petugas: ${clashes.slice(0, 5).join('; ')}${clashes.length > 5 ? `; dan ${clashes.length - 5} lainnya` : ''}`, { clashes });
     }
 
     await sequelize.transaction(async (transaction) => {
@@ -137,7 +137,7 @@ router.put(
       if ((me.role !== 'SUPER_ADMIN' && changes.length > 0) || clashes.length > 0) {
         const roster = [
           ...(me.role !== 'SUPER_ADMIN' ? changes.map((c) => `${names.get(c.userId) ?? '?'} ${c.date}: ${label(c.from)} → ${label(c.to)}`) : []),
-          ...clashes.map((c) => `Tetap disimpan walau satu shift: ${c}`),
+          ...clashes.map((c) => `Tetap disimpan walau melanggar aturan: ${c}`),
         ];
         await ShiftChangeLog.create({ actorId: me.id, target: `Roster (${changes.length} perubahan)`, before: {}, after: { roster } }, { transaction });
       }
@@ -387,6 +387,7 @@ async function loadRules() {
       // Belum pernah diatur: petugas perempuan tidak mendapat shift khusus (pulang tengah malam), lainnya boleh semua
       blockedShiftIds: duties.blockedShifts[u.id] ?? (r?.female ? extras.map((x) => x.id) : []),
       gateTrusted: duties.gateTrusted.includes(u.id),
+      allowedPosts: duties.allowedPosts[u.id] ?? [],
     };
   });
   return { rows, shifts, s1, s2, siang, extras, duties };
@@ -473,6 +474,10 @@ router.post(
       EmployeeSchedule.findAll({ where: { date: addDays(body.start, -1) } }),
       EmployeeSchedule.count({ where: { date: { [Op.between]: [body.start, end] }, userId: active.map((r) => r.userId) } }),
     ]);
+    const [posts, { plotted, plotShift, softenHistory, coordinatorAuto, rules: placeRules, coordinatorPostOf, coordinatorIds }, start] = await Promise.all([getPosts(), placementRules(), loadHistory(body.start)]);
+    softenHistory(start.history);
+    // Yang hanya boleh di pos tertentu tidak mendapat shift yang tidak mengisi pos itu (mis. Shift Siang di parkiran, Shift Malam di KK)
+    const fits = (userId: number, shiftId: number) => shiftFits(shiftId, placeRules.allowed?.get(userId), posts, placeRules.placements);
     const employees: GenEmployee[] = active.map((r) => ({
       id: r.userId,
       name: r.fullName,
@@ -480,8 +485,8 @@ router.post(
       offDays: r.offDays,
       noShift1Days: r.noShift1Days,
       noShift2Days: r.noShift2Days,
-      noSiangDays: r.female ? ALL_DAYS : r.noSiangDays,
-      blockedShiftIds: r.blockedShiftIds,
+      noSiangDays: r.female || (siang && !fits(r.userId, siang.id)) ? ALL_DAYS : r.noSiangDays,
+      blockedShiftIds: [...new Set([...r.blockedShiftIds, ...extras.filter((x) => !fits(r.userId, x.id)).map((x) => x.id)])],
     }));
     const genDates = Array.from({ length: body.weeks * 7 }, (_, i) => addDays(body.start, i));
     const special = extras
@@ -508,7 +513,6 @@ router.post(
       holidays: new Set(holidays.map((h) => h.date)),
       prevDay: new Map(prevRows.map((s) => [s.userId, s.shiftId === null ? ('OFF' as const) : s.shiftId])),
     };
-    const [posts, { plotted, rules: placeRules, coordinatorPostOf, coordinatorIds }, start] = await Promise.all([getPosts(), placementRules(), loadHistory(body.start)]);
     // Berapa karyawan terpilih yang dibutuhkan pintu masuk di Shift 1 dan Shift 2
     const entrance = (shiftId: number, skip: string | null) => {
       const how = placeRules.placements?.get(shiftId);
@@ -516,13 +520,16 @@ router.post(
       return posts.filter((p) => p.trusted && !p.lot && p.code !== skip && (how?.mode !== 'POSTS' || how.posts.includes(p.code))).reduce((a, p) => a + (p.capacity ?? 1), 0);
     };
     const coordPost = placeRules.coordinatorPost ?? null;
+    // Koordinator yang digilir bisa mengisi satu tempat di pintu masuk; saat ia Off tempat itu harus diisi orang terpilih lain
+    const coordAtEntrance = coordinatorIds.some((id) => !placeRules.allowed?.has(id) || placeRules.allowed.get(id)!.some((c) => posts.some((p) => p.code === c && p.trusted)));
+    const coordSlots = coordinatorAuto ? (coordAtEntrance ? Math.min(1, entrance(s1.id, null)) : 0) : entrance(s1.id, null) - entrance(s1.id, coordPost);
     const trustedNeed: TrustedNeed | null = placeRules.trusted
       ? {
           ids: [...placeRules.trusted],
-          s1: entrance(s1.id, coordPost),
+          s1: entrance(s1.id, null) - coordSlots,
           s2: entrance(s2.id, null),
           coordinatorIds,
-          coordinatorSlots: coordinatorIds.length ? entrance(s1.id, null) - entrance(s1.id, coordPost) : 0,
+          coordinatorSlots: coordinatorIds.length ? coordSlots : 0,
         }
       : null;
     let result: ReturnType<typeof generateBestRoster>;
@@ -553,7 +560,7 @@ router.post(
         const entries: { userId: number; shiftId: number }[] = [];
         for (const r of active) {
           const c = result.cells.get(r.userId)!.get(date);
-          if (typeof c === 'number' && plotted(r.userId)) entries.push({ userId: r.userId, shiftId: c });
+          if (typeof c === 'number' && plotted(r.userId)) entries.push({ userId: r.userId, shiftId: plotShift(r.userId, c) });
         }
         return { date, groups: groupsOf(entries) };
       });
@@ -567,6 +574,14 @@ router.post(
       const dates = list.slice(0, 6).map((g) => `${Number(g.date.slice(8))}/${Number(g.date.slice(5, 7))}`).join(', ');
       result.warnings.push(
         `Pintu masuk ${post} di ${allShifts.find((s) => s.id === Number(shiftId))?.name} kekurangan petugas (butuh ${cap} orang) pada ${list.length} hari: ${dates}${list.length > 6 ? ', …' : ''}. ${placeRules.trusted ? 'Tambah karyawan terpilih di menu Petugas Khusus atau tambah jumlah orang di shift ini.' : 'Tambah jumlah orang di shift ini.'}`,
+      );
+    }
+    const crowded = crowdedPosts(days, posts, placement, placeRules);
+    for (const key of [...new Set(crowded.map((g) => `${g.post}|${g.shiftId}`))]) {
+      const list = crowded.filter((g) => `${g.post}|${g.shiftId}` === key);
+      const [post, shiftId] = key.split('|');
+      result.warnings.push(
+        `Pos ${post} di ${allShifts.find((s) => s.id === Number(shiftId))?.name} kelebihan orang pada ${list.length} hari: ${list.slice(0, 6).map((g) => `${Number(g.date.slice(8))}/${Number(g.date.slice(5, 7))}`).join(', ')}${list.length > 6 ? ', …' : ''}. Karyawan yang hanya boleh di pos itu lebih banyak dari tempatnya; pisahkan mereka lewat "Tidak boleh satu shift" di menu Petugas Khusus.`,
       );
     }
     if (!placeRules.trusted && posts.some((p) => p.trusted)) result.warnings.push('Belum ada karyawan terpilih untuk pintu masuk, jadi semua orang masih bisa ditempatkan di sana. Atur di menu Petugas Khusus.');
@@ -608,7 +623,8 @@ router.get(
     res.json({
       posts,
       defaults: DEFAULT_POSTS,
-      coordinatorPost: await getCoordinatorPost(posts),
+      // '*' = ikut digilir di semua pos
+      coordinatorPost: (await isCoordinatorAuto()) ? COORDINATOR_AUTO : await getCoordinatorPost(posts),
       coverCoordinatorOff: await getCoverCoordinatorOff(),
       shifts: shifts.map((s) => ({ id: s.id, code: s.code, name: s.name, startTime: s.startTime, endTime: s.endTime })),
       placements: Object.fromEntries(await getShiftPlacements(shifts, posts)),
@@ -648,7 +664,7 @@ router.put(
       })
       .parse(req.body);
     if (new Set(posts.map((p) => p.code)).size !== posts.length) throw new HttpError(400, 'Kode pos tidak boleh kembar');
-    if (coordinatorPost && !posts.some((p) => p.code === coordinatorPost && !p.lot)) {
+    if (coordinatorPost && coordinatorPost !== COORDINATOR_AUTO && !posts.some((p) => p.code === coordinatorPost && !p.lot)) {
       throw new HttpError(400, 'Pos Koordinator harus salah satu pos pintu (bukan area parkiran)');
     }
     await savePosts(posts, currentUser(req).id);
@@ -678,6 +694,8 @@ router.get(
       employees: users.map((u) => ({ id: u.id, fullName: u.fullName, nik: u.nik, role: u.role })),
       gateTrusted: keep(duties.gateTrusted),
       collectors: keep(duties.collectors),
+      allowedPosts: Object.fromEntries(Object.entries(duties.allowedPosts).filter(([id]) => known.has(Number(id))).map(([id, list]) => [id, list.filter((c) => posts.some((p) => p.code === c))])),
+      posts: posts.map((p) => ({ code: p.code, area: p.area, name: p.name })),
       groups: duties.groups.map((g) => ({ ...g, userIds: keep(g.userIds) })),
       trustedPosts: posts.filter((p) => p.trusted && !p.lot),
     });
@@ -693,15 +711,24 @@ router.put(
       .object({
         gateTrusted: ids,
         collectors: ids,
+        // Hanya boleh di pos tertentu; daftar kosong = semua pos
+        allowedPosts: z.record(z.string().regex(/^\d+$/), z.array(z.string().max(6)).max(10)).optional(),
         groups: z
           .array(z.object({ name: z.string().trim().min(1, 'Nama kelompok wajib diisi').max(40), userIds: ids.refine((xs) => xs.length >= 2, 'Tiap kelompok minimal 2 orang') }))
           .max(20),
       })
       .parse(req.body);
-    const all = [...new Set([...body.gateTrusted, ...body.collectors, ...body.groups.flatMap((g) => g.userIds)])];
+    const posts = await getPosts();
+    const allowedPosts = body.allowedPosts ? Object.fromEntries(Object.entries(body.allowedPosts).filter(([, list]) => list.length > 0 && list.length < posts.length)) : (await getDuties()).allowedPosts;
+    const unknown = body.allowedPosts && Object.values(allowedPosts).flat().find((c) => !posts.some((p) => p.code === c));
+    if (unknown) throw new HttpError(400, `Pos ${unknown} tidak ada lagi. Muat ulang halaman`);
+    const all = [...new Set([...Object.keys(body.allowedPosts ? allowedPosts : {}).map(Number), ...body.gateTrusted, ...body.collectors, ...body.groups.flatMap((g) => g.userIds)])];
     const found = await User.count({ where: { id: all.concat(0), role: [...ATTENDEE_ROLES] } });
     if (found !== all.length) throw new HttpError(400, 'Ada karyawan yang tidak ditemukan. Muat ulang halaman');
-    await saveDutiesLogged(body, currentUser(req).id);
+    // Yang hanya boleh di pintu masuk otomatis termasuk petugas terpilih (bila daftarnya sudah dipakai)
+    const entranceOnly = Object.entries(allowedPosts).filter(([, list]) => list.every((c) => posts.some((p) => p.code === c && p.trusted))).map(([id]) => Number(id));
+    const gateTrusted = body.gateTrusted.length ? [...new Set([...body.gateTrusted, ...entranceOnly])] : [];
+    await saveDutiesLogged({ gateTrusted, collectors: body.collectors, groups: body.groups, allowedPosts }, currentUser(req).id);
     // Pos di roster ke depan langsung mengikuti daftar petugas terpilih yang baru
     const today = witNow().date;
     await rebalancePlacements(today, addDays(today, 120));

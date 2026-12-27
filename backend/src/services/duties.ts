@@ -4,6 +4,7 @@
  *  - collectors  : penanggung jawab karcis (ambil karcis di kantor, serahkan ke penjaga, hitung & setor uang)
  *  - groups      : kelompok yang anggotanya tidak boleh satu shift di hari yang sama
  *  - blockedShifts : shift khusus (di luar Shift 1/Siang/2) yang tidak boleh diberikan ke karyawan tertentu
+ *  - allowedPosts : karyawan yang hanya boleh di pos tertentu (id → kode pos), mis. hanya CM & KM; tidak ada = semua pos
  *
  * Disimpan di app_settings, jadi tidak menyentuh tabel users / data wajah.
  */
@@ -19,9 +20,10 @@ export interface Duties {
   collectors: number[];
   groups: SeparateGroup[];
   blockedShifts: Record<string, number[]>;
+  allowedPosts: Record<string, string[]>;
 }
 const KEY = 'rosterDuties';
-export const EMPTY_DUTIES: Duties = { gateTrusted: [], collectors: [], groups: [], blockedShifts: {} };
+export const EMPTY_DUTIES: Duties = { gateTrusted: [], collectors: [], groups: [], blockedShifts: {}, allowedPosts: {} };
 
 export async function getDuties(): Promise<Duties> {
   const row = await AppSetting.findByPk(KEY);
@@ -39,16 +41,18 @@ export async function saveDuties(patch: Partial<Duties>, transaction?: Transacti
   return next;
 }
 
+type DutyLists = Pick<Duties, 'gateTrusted' | 'collectors' | 'groups' | 'allowedPosts'>;
 /** Simpan daftar petugas terpilih, penanggung jawab karcis, dan kelompok; dicatat di Riwayat perubahan. */
-export async function saveDutiesLogged(patch: Pick<Duties, 'gateTrusted' | 'collectors' | 'groups'>, actorId: number) {
+export async function saveDutiesLogged(patch: DutyLists, actorId: number) {
   const before = await getDuties();
-  const ids = [...before.gateTrusted, ...before.collectors, ...before.groups.flatMap((g) => g.userIds), ...patch.gateTrusted, ...patch.collectors, ...patch.groups.flatMap((g) => g.userIds)];
+  const ids = [...before.gateTrusted, ...before.collectors, ...before.groups.flatMap((g) => g.userIds), ...patch.gateTrusted, ...patch.collectors, ...patch.groups.flatMap((g) => g.userIds), ...Object.keys({ ...before.allowedPosts, ...patch.allowedPosts }).map(Number)];
   const names = new Map((await User.findAll({ where: { id: [...new Set(ids)].concat(0) }, attributes: ['id', 'fullName'] })).map((u) => [u.id, u.fullName]));
   const list = (xs: number[]) => xs.map((id) => names.get(id) ?? `#${id}`).join(', ') || '-';
-  const text = (d: Pick<Duties, 'gateTrusted' | 'collectors' | 'groups'>) => [
+  const text = (d: DutyLists) => [
     `Pintu masuk: ${list(d.gateTrusted)}`,
     `Penanggung jawab karcis: ${list(d.collectors)}`,
     `Tidak boleh satu shift: ${d.groups.map((g) => `${g.name} (${list(g.userIds)})`).join('; ') || '-'}`,
+    `Hanya di pos tertentu: ${Object.entries(d.allowedPosts).map(([id, codes]) => `${names.get(Number(id)) ?? `#${id}`} (${codes.join(', ')})`).join('; ') || '-'}`,
   ];
   await sequelize.transaction(async (transaction) => {
     await saveDuties(patch, transaction);

@@ -130,7 +130,7 @@ export default function ShiftTambahan() {
     } catch (e) {
       const clashes = e instanceof ApiError ? (e.details?.clashes as string[] | undefined) : undefined;
       if (clashes?.length) {
-        const ok = await confirm({ title: 'Petugas ini tidak boleh satu shift', message: `${clashes.join('; ')}. Tetap pindahkan?`, confirmLabel: 'Tetap Pindahkan', danger: true });
+        const ok = await confirm({ title: 'Pindah shift ini melanggar aturan petugas', message: `${clashes.join('; ')}. Tetap pindahkan?`, confirmLabel: 'Tetap Pindahkan', danger: true });
         if (ok) return void save(true);
       } else toast(errMsg(e), 'error');
     } finally {

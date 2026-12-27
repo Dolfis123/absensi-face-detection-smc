@@ -10,7 +10,7 @@ import { Op } from 'sequelize';
 import { ATTENDEE_ROLES, EmployeeSchedule, Holiday, Shift, User } from '../models';
 import { eachDate, witNow } from '../utils/time';
 import { fmtLongDate } from './pdfReport';
-import { getCoordinatorPost, getPosts, Post, RESERVE } from './placement';
+import { getCoordinatorPost, getPosts, isCoordinatorAuto, Post, RESERVE } from './placement';
 import { getParkingSettings } from './parking';
 import { loadShifts, shiftStyle, shiftSymbol, ShiftWithSlots, slotDeadline } from './shiftService';
 import { getTestAccountIds } from './testAccounts';
@@ -123,7 +123,7 @@ export async function loadRosterData(from: string, to: string): Promise<RosterDa
   if (used.has('—')) legend.push({ kind: 'EMPTY', symbol: '—', meaning: 'Belum dijadwalkan, tanya Koordinator' });
   const usedPosts = new Set(rows.flatMap((r) => r.cells.map((c) => c.post?.split(' ')[0]).filter(Boolean)));
   const posts = [...postList.filter((p) => usedPosts.has(p.code)), ...(usedPosts.has(RESERVE.code) ? [RESERVE] : [])];
-  const notes = rosterNotes(shifts.filter((s) => usedIds.has(s.id)), coordinatorPost, handover, rows.find((x) => x.coordinator)?.name ?? null);
+  const notes = rosterNotes(shifts.filter((s) => usedIds.has(s.id)), (await isCoordinatorAuto()) ? 'AUTO' : coordinatorPost, handover, rows.find((x) => x.coordinator)?.name ?? null);
   const parking = await getParkingSettings();
   if (to >= parking.startDate) notes.push(...closingNotes(posts).map((t) => `PINTU DITUTUP: ${t}`));
   return { from, to, dates, holidays: holidayMap, shifts, used: byStart.map((s) => ({ id: s.id, symbol: symbolOf(s), name: s.name, rotating: s.code !== 'SHIFT_PENUH' })), rows, legend, posts, org, coordinatorPost, handover, notes };
@@ -174,7 +174,9 @@ function rosterNotes(shifts: ShiftWithSlots[], coordinatorPost: string | null, h
   return [
     'CARA MEMBACA: tiap kotak = shift hari itu, kode kecil di bawahnya = pos jaga (lihat daftar pos di atas). OFF = libur.',
     `ABSEN MASUK (wajah sendiri, di pos): ${jam}. Lewat batas terlambat = ALFA; setelah itu absen pulang tidak bisa dan status tetap Alfa.`,
-    ...(coordinatorPost
+    ...(coordinatorPost === 'AUTO'
+      ? [`KOORDINATOR${coordinatorName ? ` (${coordinatorName})` : ''}: menjaga pos sesuai jadwalnya hari itu sampai ${handover ?? 'Shift 2 masuk'}, lalu pos itu diambil alih petugas Shift 2 dan Koordinator mengawasi semua pos. Bila petugas Shift 2 di pos itu tidak masuk, Koordinator yang menunjuk penggantinya.`]
+      : coordinatorPost
       ? [
           `KOORDINATOR${coordinatorName ? ` (${coordinatorName})` : ''}: menjaga pos ${coordinatorPost} pagi hari sampai ${handover ?? 'Shift 2 masuk'}, lalu ${coordinatorPost} diambil alih petugas Shift 2 dan Koordinator mengawasi semua pos. Bila petugas Shift 2 di ${coordinatorPost} tidak masuk, Koordinator yang menunjuk penggantinya.`,
         ]
@@ -691,7 +693,7 @@ export async function buildWhatsappText(date: string): Promise<string> {
     }
     if (sh.code === 'SHIFT_2') {
       // Penerima pos Koordinator (mis. KM) ditandai supaya jelas siapa yang mengambil alih
-      for (const c of coordToday.filter((x) => x.post)) {
+      for (const c of coordToday.filter((x) => x.post && !posts.find((p) => p.code === x.post)?.lot)) {
         const list = byPost.get(c.post!);
         if (list) byPost.set(c.post!, list.map((n) => `${n} _(ambil alih dari Koordinator jam ${dot(sh.startTime)})_`));
       }
@@ -730,10 +732,12 @@ export async function buildWhatsappText(date: string): Promise<string> {
   out.push('', LINE, '📌 *WAJIB DIBACA SEMUA PETUGAS*');
   out.push('1️⃣ Absen dengan *wajah sendiri* di pos, pada jam absen shift masing-masing.');
   out.push('2️⃣ Tidak absen masuk sampai batas terlambat = *ALFA*. Setelah itu absen pulang *tidak bisa* dan status *tetap Alfa*.');
-  if (coordPostCode) {
-    out.push(`3️⃣ Pos ${coordPostCode} pagi dijaga Koordinator sampai ${handover ?? 'Shift 2 masuk'}. Bila petugas Shift 2 di ${coordPostCode} tidak masuk, *Koordinator yang menunjuk penggantinya*.`);
+  const coordPosts = [...new Set(coordToday.map((c) => c.post).filter(Boolean))];
+  const coordRule = (await isCoordinatorAuto()) ? coordPosts.join(' & ') : (coordPostCode ?? '');
+  if (coordRule) {
+    out.push(`3️⃣ Pos ${coordRule} pagi dijaga Koordinator sampai ${handover ?? 'Shift 2 masuk'}. Bila petugas Shift 2 di ${coordRule} tidak masuk, *Koordinator yang menunjuk penggantinya*.`);
   }
-  out.push(`${coordPostCode ? '4️⃣' : '3️⃣'} Koordinator berhak melakukan *rolling / tukar posisi* sesuai situasi di lapangan. *Semua petugas wajib mengikuti arahan Koordinator.*`);
-  out.push(`${coordPostCode ? '5️⃣' : '4️⃣'} Tukar shift atau izin wajib seizin Koordinator dan diajukan lewat aplikasi.`);
+  out.push(`${coordRule ? '4️⃣' : '3️⃣'} Koordinator berhak melakukan *rolling / tukar posisi* sesuai situasi di lapangan. *Semua petugas wajib mengikuti arahan Koordinator.*`);
+  out.push(`${coordRule ? '5️⃣' : '4️⃣'} Tukar shift atau izin wajib seizin Koordinator dan diajukan lewat aplikasi.`);
   return out.join('\n');
 }

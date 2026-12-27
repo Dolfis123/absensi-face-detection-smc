@@ -23,6 +23,7 @@ interface Rule {
   /** Shift khusus (mis. Shift Malam) yang tidak boleh untuk orang ini */
   blockedShiftIds: number[];
   gateTrusted: boolean;
+  allowedPosts: string[];
 }
 interface RulesResponse {
   rules: Rule[];
@@ -142,7 +143,7 @@ function PostsEditor({ onSaved }: { onSaved: () => void }) {
       if (empty) return toast(`Pilih minimal satu pos khusus untuk ${empty.name}`, 'error');
       await api.put('/admin/roster/posts', {
         posts: list.map((p) => ({ ...p, capacity: p.lot ? 1 : (p.capacity ?? 1), trusted: !p.lot && !!p.trusted, closeAt: p.closeAt || null })),
-        coordinatorPost: coordPost && gates.some((g) => g.code === coordPost) ? coordPost : null,
+        coordinatorPost: coordPost === '*' || (coordPost && gates.some((g) => g.code === coordPost)) ? coordPost : null,
         coverCoordinatorOff: cover,
         placements: places,
       });
@@ -210,18 +211,23 @@ function PostsEditor({ onSaved }: { onSaved: () => void }) {
       <div className="mt-4 rounded-xl bg-slate-50 p-3">
         <Field
           label="Pos yang dijaga Koordinator di pagi hari (Shift 1)"
-          hint="Petugas Shift 1 tidak ditempatkan di pos ini; Koordinator menjaganya sampai Shift 2 masuk (boleh ditukar dengan petugas Shift Siang). Shift 2 tetap mengisinya."
+          hint={
+            coordPost === '*'
+              ? 'Koordinator ikut digilir bersama petugas Shift 1, jadi posnya berganti-ganti. Ia menjaganya sampai Shift 2 masuk. Pos yang boleh untuknya diatur di menu Petugas Khusus.'
+              : 'Petugas Shift 1 tidak ditempatkan di pos ini; Koordinator menjaganya sampai Shift 2 masuk (boleh ditukar dengan petugas Shift Siang). Shift 2 tetap mengisinya.'
+          }
         >
           <Select value={coordPost ?? ''} onChange={(e) => setCoordDraft(e.target.value || null)}>
             <option value="">Tidak ada — Koordinator tidak menjaga pos</option>
+            <option value="*">Bergilir di semua pos (tidak tetap)</option>
             {gates.map((p) => (
               <option key={p.code} value={p.code}>
-                {p.code} — {p.area} {p.name}
+                Tetap di {p.code} — {p.area} {p.name}
               </option>
             ))}
           </Select>
         </Field>
-        {coordPost && (
+        {coordPost && coordPost !== '*' && (
           <label className="mt-2 flex items-center gap-2 text-sm">
             <input type="checkbox" checked={cover} onChange={(e) => setCoverDraft(e.target.checked)} />
             Saat Koordinator Off, pos ini diisi petugas Shift 1 (kalau tidak dicentang: kosong sampai Shift 2 masuk)
@@ -435,6 +441,7 @@ export default function RosterOtomatis() {
                     {r.offDays.length >= 4 && r.offDays.length < 7 && <div className="text-xs font-medium text-rose-700">Tidak boleh Off: {daysText(noOffDays(r.offDays))}</div>}
                   </Td>
                   <Td className="text-xs">
+                    {r.allowedPosts.length > 0 && <div className="font-medium text-brand-700">Hanya pos {r.allowedPosts.join(' / ')}</div>}
                     {r.gateTrusted && <div className="font-medium text-emerald-700">Boleh pintu masuk</div>}
                     {r.fixedShiftId === null && r.blockedShiftIds.some((id) => data.extraIds.includes(id)) && (
                       <div className="text-slate-600">Tidak {r.blockedShiftIds.filter((id) => data.extraIds.includes(id)).map((id) => shiftById.get(id)?.name).join(', ')}</div>
@@ -443,7 +450,7 @@ export default function RosterOtomatis() {
                     {r.noShift1Days.length > 0 && <div className="text-sky-700">Tidak Shift 1: {daysText(r.noShift1Days)}</div>}
                     {r.noShift2Days.length > 0 && <div className="text-violet-700">Tidak Shift 2: {daysText(r.noShift2Days)}</div>}
                     {!r.female && r.noSiangDays.length > 0 && <div className="text-teal-700">Tidak Shift Siang: {daysText(r.noSiangDays)}</div>}
-                    {r.noShift1Days.length + r.noShift2Days.length + r.noSiangDays.length === 0 && !r.female && <span className="text-slate-400">—</span>}
+                    {r.noShift1Days.length + r.noShift2Days.length + r.noSiangDays.length === 0 && !r.female && !r.gateTrusted && r.allowedPosts.length === 0 && <span className="text-slate-400">—</span>}
                   </Td>
                   <Td>
                     <Button variant="ghost" onClick={() => setEditing({ ...r })}>

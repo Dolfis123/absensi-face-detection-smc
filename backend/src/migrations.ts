@@ -1,6 +1,7 @@
 import { Op, QueryTypes } from 'sequelize';
 import { AppSetting, RosterRule, Shift, ShiftBreak, ShiftSlot, User, sequelize } from './models';
-import { rebalancePlacements } from './services/placement';
+import { getDuties, saveDuties } from './services/duties';
+import { COORDINATOR_AUTO, getPosts, rebalancePlacements, saveCoordinatorPost } from './services/placement';
 import { addDays, hhmmToMinutes, minutesToHhmm, witNow } from './utils/time';
 
 /**
@@ -306,6 +307,28 @@ const MIGRATIONS: { id: string; up: () => Promise<void> }[] = [
       const offDays = (existing ? days(existing.offDays) : ALL).filter((d) => d !== 0);
       if (existing) await existing.update({ offDays });
       else await RosterRule.create({ userId: users[0].id, fixedShiftId: null, offDays, noShift1Days: [], noShift2Days: [0], noSiangDays: ALL, female: true, active: true });
+    },
+  },
+  {
+    id: '2026-12-27-daud-putri-pintu-masuk-koordinator-bergilir',
+    async up() {
+      // Daud & Putri hanya di Pintu Masuk (CM / KM); Koordinator tidak harus di KM, ikut digilir. Hanya app_settings + roster ke depan.
+      const posts = await getPosts();
+      const entrance = ['CM', 'KM'].filter((c) => posts.some((p) => p.code === c));
+      const duties = await getDuties();
+      const allowedPosts = { ...duties.allowedPosts };
+      const ids: number[] = [];
+      for (const name of ['Daud', 'Putri']) {
+        const users = await User.findAll({ where: { fullName: { [Op.like]: `%${name}%` }, role: 'KARYAWAN', isActive: true }, attributes: ['id'] });
+        if (users.length !== 1 || entrance.length === 0) continue; // nama tidak ditemukan / ganda → diatur manual di Petugas Khusus
+        allowedPosts[users[0].id] = entrance;
+        ids.push(users[0].id);
+      }
+      await saveDuties({ allowedPosts, ...(duties.gateTrusted.length ? { gateTrusted: [...new Set([...duties.gateTrusted, ...ids])] } : {}) });
+      await saveCoordinatorPost(COORDINATOR_AUTO);
+      // Mulai besok, supaya pos yang sedang dijaga hari ini tidak berubah
+      const tomorrow = addDays(witNow().date, 1);
+      await rebalancePlacements(tomorrow, addDays(tomorrow, 120));
     },
   },
 ];

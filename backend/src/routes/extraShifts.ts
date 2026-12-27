@@ -9,7 +9,7 @@ import { Op } from 'sequelize';
 import { z } from 'zod';
 import { currentUser, requireRole } from '../middleware/auth';
 import { ATTENDEE_ROLES, Attendance, EmployeeSchedule, ExtraShift, sequelize, ShiftMove, User } from '../models';
-import { clashesAfter } from '../services/duties';
+import { ruleClashes } from '../services/placement';
 import { loadShifts, slotDeadline } from '../services/shiftService';
 import { getTestAccountIds } from '../services/testAccounts';
 import { ah, HttpError } from '../utils/http';
@@ -198,8 +198,8 @@ router.post(
       throw new HttpError(409, `Batas absen masuk ${target.name} hari ini sudah lewat. Pindah shift tidak bisa dipakai; hubungi Super Admin untuk koreksi absensi.`);
     }
     if (!target.active) throw new HttpError(400, `${target.name} sedang nonaktif`);
-    const clashes = await clashesAfter([{ userId: user.id, date, shiftId: target.id }], (id) => shifts.get(id)?.name ?? '?');
-    if (clashes.length > 0 && !body.force) throw new HttpError(409, `Petugas yang tidak boleh satu shift akan bertugas bersama: ${clashes.join('; ')}`, { clashes });
+    const clashes = await ruleClashes([{ userId: user.id, date, shiftId: target.id }], (id) => shifts.get(id)?.name ?? '?');
+    if (clashes.length > 0 && !body.force) throw new HttpError(409, `Pindah shift ini melanggar aturan petugas: ${clashes.join('; ')}`, { clashes });
     const from = sched.shiftId;
     const move = await sequelize.transaction(async (transaction) => {
       await sched.update({ shiftId: body.shiftId, post: null }, { transaction });
