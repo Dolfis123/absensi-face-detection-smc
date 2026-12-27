@@ -170,7 +170,7 @@ router.post(
       if (replacement) {
         const rows = await EmployeeSchedule.findAll({ where: { userId: user.id, date: { [Op.gte]: from } }, transaction });
         if (rows.length) await EmployeeSchedule.destroy({ where: { userId: replacement.id, date: rows.map((r) => r.date) }, transaction });
-        for (const r of rows) await r.update({ userId: replacement.id }, { transaction });
+        for (const r of rows) await r.update({ userId: replacement.id, postLocked: false }, { transaction });
         n = rows.length;
         if (body.copyRules) {
           const rule = await RosterRule.findByPk(user.id, { transaction });

@@ -202,7 +202,7 @@ router.post(
     if (clashes.length > 0 && !body.force) throw new HttpError(409, `Pindah shift ini melanggar aturan petugas: ${clashes.join('; ')}`, { clashes });
     const from = sched.shiftId;
     const move = await sequelize.transaction(async (transaction) => {
-      await sched.update({ shiftId: body.shiftId, post: null }, { transaction });
+      await sched.update({ shiftId: body.shiftId, post: null, postLocked: false }, { transaction });
       return ShiftMove.create({ userId: user.id, date, fromShiftId: from, toShiftId: body.shiftId, note: body.note || null, createdById: currentUser(req).id, undoneAt: null }, { transaction });
     });
     res.status(201).json({ id: move.id, from: shifts.get(from)?.name ?? '-', to: target.name });
@@ -222,7 +222,7 @@ router.post(
     if (masuk) throw new HttpError(409, 'Petugas sudah absen masuk di shift barunya; tidak bisa dibatalkan');
     const sched = await EmployeeSchedule.findOne({ where: { userId: m.userId, date: m.date } });
     await sequelize.transaction(async (transaction) => {
-      if (sched) await sched.update({ shiftId: m.fromShiftId }, { transaction });
+      if (sched) await sched.update({ shiftId: m.fromShiftId, postLocked: false }, { transaction });
       await m.update({ undoneAt: new Date() }, { transaction });
     });
     res.json({ ok: true });

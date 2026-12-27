@@ -3,7 +3,7 @@ import { Op } from 'sequelize';
 import { z } from 'zod';
 import { currentUser, requireRole } from '../middleware/auth';
 import { ATTENDEE_ROLES, Attendance, EmployeeSchedule, Holiday, RosterRule, SLOT_TYPES, Shift, ShiftBreak, ShiftChangeLog, ShiftMove, ShiftSlot, User, sequelize } from '../models';
-import { assignPlacements, COORDINATOR_AUTO, crowdedPosts, isCoordinatorAuto, ruleClashes, shiftFits, DEFAULT_POSTS, entranceGaps, getCoordinatorPost, getCoverCoordinatorOff, getPosts, getShiftPlacements, groupsOf, loadHistory, PlacementDay, placementRules, rebalancePlacements, saveCoordinatorPost, saveCoverCoordinatorOff, savePosts, saveShiftPlacements } from '../services/placement';
+import { assignPlacements, COORDINATOR_AUTO, crowdedPosts, entrancesLostBy, lostEntrances, PlannedRow, isCoordinatorAuto, ruleClashes, shiftFits, DEFAULT_POSTS, entranceGaps, getCoordinatorPost, getCoverCoordinatorOff, getPosts, getShiftPlacements, groupsOf, loadHistory, PlacementDay, placementRules, rebalancePlacements, saveCoordinatorPost, saveCoverCoordinatorOff, savePosts, saveShiftPlacements } from '../services/placement';
 import { buildWhatsappText, loadRosterData, sendRosterPdf, sendRosterXlsx } from '../services/rosterExport';
 import { getDuties, saveDuties, saveDutiesLogged } from '../services/duties';
 import { GenEmployee, generateBestRoster } from '../services/rosterGenerator';
@@ -40,7 +40,7 @@ router.get(
     ]);
     res.json({
       employees: employees.map((u) => ({ id: u.id, fullName: u.fullName, nik: u.nik, role: u.role, defaultShiftId: u.defaultShiftId })),
-      schedules: schedules.map((s) => ({ userId: s.userId, date: s.date, shiftId: s.shiftId, post: s.post })),
+      schedules: schedules.map((s) => ({ userId: s.userId, date: s.date, shiftId: s.shiftId, post: s.post, postLocked: !!s.postLocked })),
       posts,
     });
   }),
@@ -90,10 +90,12 @@ async function assertTodayAllowed(me: User, changes: RosterChange[], shifts: Awa
 router.put(
   '/schedules',
   ah(async (req, res) => {
-    const { entries, force } = z
+    const { entries, force, checkEntrances } = z
       .object({
         // true = tetap simpan walau ada anggota kelompok "tidak boleh satu shift" yang jadi satu shift
         force: z.boolean().default(false),
+        // Peringatkan bila perubahan mengosongkan pintu masuk (dipakai layar Roster Shift; Roster Otomatis punya peringatan sendiri)
+        checkEntrances: z.boolean().default(false),
         entries: z
           .array(
             z.object({
@@ -127,7 +129,8 @@ router.put(
     const label = (v: number | null | undefined) => (v === undefined ? 'kosong' : v === null ? 'Off' : (shifts.get(v)?.name ?? '?'));
     const off = changes.find((c) => typeof c.to === 'number' && shifts.get(c.to)?.active === false);
     if (off) throw new HttpError(400, `${label(off.to)} sedang nonaktif. Aktifkan dulu di Pengaturan Shift`);
-    const clashes = await ruleClashes(changes.map((c) => ({ userId: c.userId, date: c.date, shiftId: c.to })), (id) => label(id));
+    const moved = changes.map((c) => ({ userId: c.userId, date: c.date, shiftId: c.to }));
+    const clashes = [...(await ruleClashes(moved, (id) => label(id))), ...(checkEntrances && !force ? await entrancesLostBy(moved) : [])];
     if (clashes.length > 0 && !force) {
       throw new HttpError(409, `Jadwal ini melanggar aturan petugas: ${clashes.slice(0, 5).join('; ')}${clashes.length > 5 ? `; dan ${clashes.length - 5} lainnya` : ''}`, { clashes });
     }
@@ -143,11 +146,11 @@ router.put(
       }
       for (const e of entries) {
         if (e.off) {
-          await EmployeeSchedule.upsert({ userId: e.userId, date: e.date, shiftId: null }, { transaction });
+          await EmployeeSchedule.upsert({ userId: e.userId, date: e.date, shiftId: null, postLocked: false }, { transaction });
         } else if (e.shiftId === null) {
           await EmployeeSchedule.destroy({ where: { userId: e.userId, date: e.date }, transaction });
         } else {
-          await EmployeeSchedule.upsert({ userId: e.userId, date: e.date, shiftId: e.shiftId }, { transaction });
+          await EmployeeSchedule.upsert({ userId: e.userId, date: e.date, shiftId: e.shiftId, postLocked: false }, { transaction });
         }
       }
     });
@@ -157,6 +160,155 @@ router.put(
       await rebalancePlacements(dates[0], dates[dates.length - 1]);
     }
     res.json({ updated: entries.length });
+  }),
+);
+
+/**
+ * Tukar penempatan di satu tanggal tanpa menyusun roster baru; hanya jadwal orang yang dipilih yang berubah.
+ *  - withUserId : tukar dua petugas. Satu shift → posnya saja; beda shift (atau salah satu Off) → shift & posnya.
+ *    autoPost: sesudah shift bertukar, pos hari itu dibagi ulang otomatis (pintu masuk diisi petugas terpilih dulu).
+ *  - post       : pindahkan satu petugas ke pos lain di shift yang sama; null = kembali ikut giliran otomatis.
+ * Pos hasil tukar ditandai (postLocked) supaya tidak tertimpa saat pos hari itu dihitung ulang.
+ */
+router.post(
+  '/schedules/swap',
+  ah(async (req, res) => {
+    const body = z
+      .object({
+        date: z.string().regex(DATE_RE),
+        userId: z.number().int().positive(),
+        withUserId: z.number().int().positive().optional(),
+        post: z.string().max(6).nullable().optional(),
+        autoPost: z.boolean().default(false),
+        force: z.boolean().default(false),
+      })
+      .refine((v) => (v.withUserId === undefined) !== (v.post === undefined), { message: 'Pilih petugas kedua atau pos tujuan' })
+      .refine((v) => v.userId !== v.withUserId, { message: 'Pilih dua petugas yang berbeda' })
+      .parse(req.body);
+    const { date } = body;
+    const now = witNow();
+    const me = currentUser(req);
+    if (date < now.date) throw new HttpError(400, 'Penempatan tanggal yang sudah lewat tidak dapat diubah');
+    const ids = [body.userId, ...(body.withUserId ? [body.withUserId] : [])];
+    const [shifts, posts, { rules, guardShift, isCoordinator }, { rows: ruleRows, s1, s2, siang }, users, dayRows, near] = await Promise.all([
+      loadShifts(),
+      getPosts(),
+      placementRules(),
+      loadRules(),
+      User.findAll({ where: { id: ids, isActive: true, role: [...ATTENDEE_ROLES] }, attributes: ['id', 'fullName'] }),
+      EmployeeSchedule.findAll({ where: { date } }),
+      EmployeeSchedule.findAll({ where: { userId: ids, date: [addDays(date, -1), addDays(date, 1)] } }),
+    ]);
+    if (users.length !== ids.length) throw new HttpError(404, 'Petugas tidak ditemukan. Muat ulang halaman');
+    const names = new Map(users.map((u) => [u.id, u.fullName]));
+    const nameOf = (id: number) => names.get(id) ?? '?';
+    const shiftName = (id: number | null) => (id === null ? 'Off' : (shifts.get(id)?.name ?? '?'));
+    const rowOf = (id: number) => {
+      const r = dayRows.find((s) => s.userId === id);
+      if (!r) throw new HttpError(409, `${nameOf(id)} belum dijadwalkan di tanggal ini`);
+      return r;
+    };
+    const a = rowOf(body.userId);
+    type Next = { row: EmployeeSchedule; shiftId: number | null; post: string | null; postLocked: boolean };
+    const next: Next[] = [];
+    if (body.withUserId) {
+      const b = rowOf(body.withUserId);
+      const group = (r: EmployeeSchedule) => (r.shiftId === null ? null : guardShift(r.userId, r.shiftId));
+      if (a.shiftId === null && b.shiftId === null) throw new HttpError(409, 'Keduanya Off di tanggal ini, tidak ada yang ditukar');
+      if (group(a) === group(b)) {
+        if (a.post === b.post) throw new HttpError(409, `${nameOf(a.userId)} dan ${nameOf(b.userId)} sudah di shift dan pos yang sama`);
+        next.push({ row: a, shiftId: a.shiftId, post: b.post, postLocked: !!b.post }, { row: b, shiftId: b.shiftId, post: a.post, postLocked: !!a.post });
+      } else {
+        if (isCoordinator(a.userId) || isCoordinator(b.userId)) {
+          throw new HttpError(409, `Koordinator hanya bisa bertukar pos dengan petugas ${s1.name}. Untuk mengubah shift atau hari Off-nya, klik langsung di tabel Roster Shift`);
+        }
+        next.push({ row: a, shiftId: b.shiftId, post: b.post, postLocked: !!b.post }, { row: b, shiftId: a.shiftId, post: a.post, postLocked: !!a.post });
+      }
+    } else {
+      if (a.shiftId === null) throw new HttpError(409, `${nameOf(a.userId)} Off di tanggal ini`);
+      const code = body.post ?? null;
+      if (code !== null && !posts.some((p) => p.code === code)) throw new HttpError(400, 'Pos tidak ditemukan. Muat ulang halaman');
+      if (code !== null && code === a.post) throw new HttpError(409, `${nameOf(a.userId)} sudah di pos ${code}`);
+      if (code === null && !a.postLocked) throw new HttpError(409, `Pos ${nameOf(a.userId)} memang sudah mengikuti giliran otomatis`);
+      next.push({ row: a, shiftId: a.shiftId, post: code, postLocked: code !== null });
+    }
+
+    // Perpindahan shift hari ini: hanya bila keduanya belum absen dan shift tujuannya masih bisa diabsen
+    const shiftChanges = next.filter((n) => n.shiftId !== n.row.shiftId);
+    if (shiftChanges.length) {
+      await assertTodayAllowed(me, shiftChanges.map((n) => ({ userId: n.row.userId, date, from: n.row.shiftId, to: n.shiftId })), shifts, names);
+      if (date === now.date) {
+        const present = await Attendance.findOne({ where: { userId: ids, date, slotType: 'MASUK', active: true }, attributes: ['userId'] });
+        if (present) throw new HttpError(409, `${nameOf(present.userId)} sudah absen masuk hari ini, jadi shiftnya tidak bisa ditukar. Tukar pos hanya bisa dengan petugas satu shift`);
+      }
+      for (const n of shiftChanges) {
+        const target = n.shiftId === null ? undefined : shifts.get(n.shiftId);
+        const slot = target?.slots.find((s) => s.type === 'MASUK');
+        if (target && slot && date === now.date && now.minutes > slotDeadline({ type: slot.type, windowEnd: slot.windowEnd, shiftId: target.id })) {
+          throw new HttpError(409, `Batas absen masuk ${target.name} hari ini sudah lewat, jadi ${nameOf(n.row.userId)} tidak bisa dipindah ke sana`);
+        }
+      }
+    }
+    // Pos dihitung ulang, bukan ditetapkan: kembali ke giliran otomatis, atau tukar shift dengan pembagian ulang
+    const reshuffle = body.post === null || (body.autoPost && shiftChanges.length > 0);
+    if (reshuffle) for (const n of next) Object.assign(n, { post: null, postLocked: false });
+    for (const n of next) {
+      const allowed = rules.allowed?.get(n.row.userId);
+      if (allowed && n.post && !allowed.includes(n.post)) {
+        throw new HttpError(409, `${nameOf(n.row.userId)} hanya boleh di pos ${allowed.join(' / ')}, tidak di ${n.post}. Aturan ini diatur di menu Petugas Khusus`);
+      }
+    }
+
+    // Hal yang perlu dipastikan dulu; boleh diteruskan dan tercatat di Riwayat perubahan
+    const warnings = await ruleClashes(shiftChanges.map((n) => ({ userId: n.row.userId, date, shiftId: n.shiftId })), (id) => shiftName(id));
+    const weekday = new Date(`${date}T00:00:00Z`).getUTCDay();
+    for (const n of next) {
+      const id = n.row.userId;
+      const rule = ruleRows.find((r) => r.userId === id);
+      const post = posts.find((p) => p.code === n.post);
+      if (post?.trusted && !post.lot && rules.trusted && !rules.trusted.has(id) && !isCoordinator(id)) warnings.push(`${nameOf(id)} belum dicentang "Boleh jaga pintu masuk", tetapi akan menjaga ${post.code}`);
+      if (post?.lot && rule?.female) warnings.push(`${nameOf(id)} petugas perempuan, biasanya tidak di area parkiran (${post.code})`);
+      if (n.shiftId === n.row.shiftId) continue;
+      if (rule && n.shiftId === null && !rule.offDays.includes(weekday)) warnings.push(`${nameOf(id)} menurut aturannya tidak Off di hari ini`);
+      if (rule && n.shiftId !== null) {
+        const barred = n.shiftId === s1.id ? rule.noShift1Days.includes(weekday) : n.shiftId === s2.id ? rule.noShift2Days.includes(weekday) : n.shiftId === siang?.id ? rule.female || rule.noSiangDays.includes(weekday) : rule.blockedShiftIds.includes(n.shiftId);
+        if (barred) warnings.push(`${nameOf(id)} menurut aturannya tidak masuk ${shiftName(n.shiftId)} di hari ini`);
+        const span = shiftSpan(shifts.get(n.shiftId)!);
+        const other = (d: string) => shifts.get(near.find((s) => s.userId === id && s.date === d)?.shiftId ?? 0);
+        const [prev, after] = [other(addDays(date, -1)), other(addDays(date, 1))];
+        const rest = [prev ? span.start + 24 * 60 - shiftSpan(prev).end : Infinity, after ? shiftSpan(after).start + 24 * 60 - span.end : Infinity];
+        if (Math.min(...rest) < 10 * 60) warnings.push(`${nameOf(id)} hanya punya jeda istirahat ${Math.floor(Math.min(...rest) / 60)} jam ${rest[0] <= rest[1] ? 'sesudah shift kemarin' : 'sebelum shift besok'}`);
+      }
+    }
+    const plain = (s: EmployeeSchedule): PlannedRow => ({ userId: s.userId, date: s.date, shiftId: s.shiftId, post: s.post, postLocked: !!s.postLocked });
+    if (body.autoPost && shiftChanges.length) warnings.push(...(await entrancesLostBy(shiftChanges.map((n) => ({ userId: n.row.userId, date, shiftId: n.shiftId })))));
+    if (!reshuffle) {
+      const before = dayRows.map(plain);
+      const after = before.map((r) => {
+        const n = next.find((x) => x.row.userId === r.userId);
+        return n ? { ...r, shiftId: n.shiftId, post: n.post } : r;
+      });
+      warnings.push(...(await lostEntrances(before, after)));
+      const target = posts.find((p) => p.code === body.post);
+      if (target && !target.lot) {
+        const there = before.filter((r) => r.userId !== a.userId && r.post === target.code && r.shiftId !== null && guardShift(r.userId, r.shiftId) === guardShift(a.userId, a.shiftId!));
+        if (there.length >= (target.capacity ?? 1)) warnings.push(`Pos ${target.code} di shift itu sudah ada penjaganya. Pakai "Tukar 2 petugas" kalau maksudnya bertukar`);
+      }
+    }
+    if (warnings.length && !body.force) throw new HttpError(409, `Periksa dulu: ${warnings.join('; ')}`, { clashes: warnings });
+
+    const text = (shiftId: number | null, post: string | null) => `${shiftName(shiftId)}${post ? ` ${post}` : ''}`;
+    await sequelize.transaction(async (transaction) => {
+      const roster = [
+        ...next.map((n) => `${nameOf(n.row.userId)} ${date}: ${text(n.row.shiftId, n.row.post)} → ${text(n.shiftId, n.post)}${reshuffle && n.shiftId !== null ? ' (pos otomatis)' : ''}`),
+        ...warnings.map((w) => `Tetap disimpan: ${w}`),
+      ];
+      await ShiftChangeLog.create({ actorId: me.id, target: 'Tukar penempatan', before: {}, after: { roster } }, { transaction });
+      for (const n of next) await n.row.update({ shiftId: n.shiftId, ...(reshuffle ? {} : { post: n.post }), postLocked: n.postLocked }, { transaction });
+    });
+    if (reshuffle) await rebalancePlacements(date, date);
+    const saved = await EmployeeSchedule.findAll({ where: { userId: ids, date } });
+    res.json({ results: saved.map((s) => ({ userId: s.userId, fullName: nameOf(s.userId), shift: shiftName(s.shiftId), post: s.post })) });
   }),
 );
 

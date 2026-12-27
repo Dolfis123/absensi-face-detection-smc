@@ -12,6 +12,18 @@ import { addDays, hhmmToMinutes, minutesToHhmm, witNow } from './utils/time';
  */
 const MIGRATIONS: { id: string; up: () => Promise<void> }[] = [
   {
+    // Penanda pos hasil Tukar Penempatan. HARUS paling awal: migrasi di bawah membaca jadwal lewat model.
+    // Hanya tabel employee_schedules; tidak menyentuh tabel users / data wajah.
+    id: '2026-12-28-pos-hasil-tukar',
+    async up() {
+      const rows = await sequelize.query(
+        "SELECT 1 FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'employee_schedules' AND COLUMN_NAME = 'post_locked'",
+        { type: QueryTypes.SELECT },
+      );
+      if (rows.length === 0) await sequelize.query('ALTER TABLE `employee_schedules` ADD COLUMN `post_locked` TINYINT(1) NOT NULL DEFAULT 0');
+    },
+  },
+  {
     // Warna, singkatan, dan status aktif tiap shift. HARUS paling awal: migrasi di bawah membaca tabel shifts lewat model.
     // Tidak menyentuh tabel users / data wajah.
     id: '2026-12-27-shift-warna-singkatan-aktif',

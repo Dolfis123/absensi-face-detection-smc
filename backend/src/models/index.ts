@@ -229,6 +229,8 @@ export class EmployeeSchedule extends Model<
   declare date: string;
   /** Kode pos penempatan (plotting), mis. "CK"; diisi otomatis secara bergilir. null = tanpa penempatan. */
   declare post: CreationOptional<string | null>;
+  /** Pos ditetapkan lewat Tukar Penempatan: tidak ikut digilir ulang sampai shift orang itu di hari itu diubah */
+  declare postLocked: CreationOptional<boolean>;
   declare shift?: NonAttribute<Shift>;
 }
 EmployeeSchedule.init(
@@ -236,6 +238,7 @@ EmployeeSchedule.init(
     id: { type: DataTypes.INTEGER.UNSIGNED, autoIncrement: true, primaryKey: true },
     date: { type: DataTypes.DATEONLY, allowNull: false },
     post: { type: DataTypes.STRING(20), allowNull: true, defaultValue: null },
+    postLocked: { type: DataTypes.BOOLEAN, allowNull: false, defaultValue: false },
   },
   {
     sequelize,

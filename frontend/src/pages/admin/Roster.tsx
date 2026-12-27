@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useLoad } from '../../components/attendance';
 import { RosterDownloadButtons } from '../../components/RosterDownload';
+import { TukarPenempatan } from '../../components/TukarPenempatan';
 import { WhatsappDayButton } from '../../components/WhatsappDay';
 import { Alert, Button, Card, Field, Loading, PageHeader, Select } from '../../components/ui';
 import { useFeedback } from '../../components/feedback';
@@ -12,7 +13,7 @@ import { addDays, EMPTY_CLS, fmtDate, mondayOf, OFF_CLS, OFF_STYLE, shiftShort, 
 interface RosterResponse {
   employees: { id: number; fullName: string; nik: string; role: Role; defaultShiftId: number | null }[];
   // shiftId null = hari Off yang sengaja ditetapkan
-  schedules: { userId: number; date: string; shiftId: number | null; post: string | null }[];
+  schedules: { userId: number; date: string; shiftId: number | null; post: string | null; postLocked: boolean }[];
   posts: { code: string; area: string; name: string }[];
 }
 
@@ -41,6 +42,7 @@ export default function Roster() {
   const [draft, setDraft] = useState<Map<string, Cell>>(new Map());
   const [saving, setSaving] = useState(false);
   const [msg, setMsg] = useState<{ kind: 'error' | 'success'; text: string } | null>(null);
+  const [swapping, setSwapping] = useState(false);
   const [dlWeeks, setDlWeeks] = useState(1);
 
   const toCell = (shiftId: number | null): Cell => (shiftId === null ? 'OFF' : shiftId);
@@ -57,6 +59,8 @@ export default function Roster() {
   const original = new Map<string, Cell>(roster.schedules.map((s) => [key(s.userId, s.date), toCell(s.shiftId)]));
   const holidaySet = new Map(holidays.map((h) => [h.date, h.name]));
   const postOf = new Map(roster.schedules.map((s) => [key(s.userId, s.date), s.post]));
+  const pinned = new Set(roster.schedules.filter((s) => s.postLocked && s.post).map((s) => key(s.userId, s.date)));
+  const openDates = dates.filter((d) => d >= today);
   const changes = [...draft.entries()].filter(([k, v]) => (original.get(k) ?? null) !== v);
   for (const k of original.keys()) if (!draft.has(k)) changes.push([k, null]);
 
@@ -80,14 +84,14 @@ export default function Roster() {
         const [userId, date] = k.split('|');
         return { userId: Number(userId), date, shiftId: typeof v === 'number' ? v : null, off: v === 'OFF' };
       });
-      await api.put('/admin/schedules', { entries, force });
+      await api.put('/admin/schedules', { entries, force, checkEntrances: true });
       setMsg({ kind: 'success', text: `${entries.length} perubahan roster disimpan` });
       reload();
     } catch (e) {
       const clashes = e instanceof ApiError ? (e.details?.clashes as string[] | undefined) : undefined;
       if (clashes?.length) {
         const ok = await confirm({
-          title: 'Jadwal ini melanggar aturan petugas',
+          title: 'Periksa dulu jadwal ini',
           message: (
             <>
               <ul className="mb-2 max-h-48 list-disc overflow-y-auto pl-4">
@@ -155,6 +159,11 @@ export default function Roster() {
           <span>
             <b>CAD</b> Cadangan
           </span>
+          {pinned.size > 0 && (
+            <span>
+              <b>⇄</b> Pos hasil tukar, tidak ikut digilir ulang
+            </span>
+          )}
         </div>
       )}
     </div>
@@ -172,6 +181,14 @@ export default function Roster() {
                 <Button icon="sparkles">Roster Otomatis</Button>
               </Link>
             )}
+            <Button
+              variant="secondary"
+              onClick={() => setSwapping(true)}
+              disabled={changes.length > 0 || openDates.length === 0}
+              title={changes.length > 0 ? 'Simpan dulu perubahan di tabel' : openDates.length === 0 ? 'Minggu ini sudah lewat' : 'Tukar pos atau shift dua petugas tanpa menyusun roster baru'}
+            >
+              ⇄ Tukar Penempatan
+            </Button>
             <Button variant="secondary" onClick={() => setWeekStart(addDays(weekStart, -7))}>
               ‹ Minggu lalu
             </Button>
@@ -189,6 +206,20 @@ export default function Roster() {
           <Alert kind={msg.kind}>{msg.text}</Alert>
         </div>
       )}
+      <TukarPenempatan
+        open={swapping}
+        onClose={() => setSwapping(false)}
+        onDone={(text) => {
+          setSwapping(false);
+          setMsg({ kind: 'success', text });
+          reload();
+        }}
+        dates={openDates}
+        employees={roster.employees}
+        schedules={roster.schedules}
+        posts={roster.posts}
+        shifts={shifts}
+      />
       <Card>
         {legend}
         <div className="-mx-4 overflow-x-auto sm:mx-0">
@@ -232,7 +263,7 @@ export default function Roster() {
                         >
                           {cellText(v)}
                           {!changed && typeof v === 'number' && postOf.get(key(e.id, d)) && (
-                            <div className="mt-1 text-[10px] font-semibold opacity-80">{postOf.get(key(e.id, d))}</div>
+                            <div className="mt-1 text-[10px] font-semibold opacity-80">{postOf.get(key(e.id, d))}{pinned.has(key(e.id, d)) && ' ⇄'}</div>
                           )}
                         </button>
                       </td>
