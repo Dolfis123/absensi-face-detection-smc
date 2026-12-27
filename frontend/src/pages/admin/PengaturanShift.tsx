@@ -25,7 +25,7 @@ interface ChangeLog {
   id: number;
   target: string;
   before: { minutes?: number } & Partial<ShiftDraft>;
-  after: { minutes?: number } & Partial<ShiftDraft>;
+  after: { minutes?: number; roster?: string[] } & Partial<ShiftDraft>;
   createdAt: string;
   actor?: { fullName: string };
 }
@@ -389,6 +389,7 @@ function ToleranceCard({ value, onSaved }: { value: number; onSaved: () => void 
 }
 
 function describe(log: ChangeLog) {
+  if (log.after.roster) return log.after.roster.join(' · ');
   if (log.before.minutes !== undefined) return `${fmtMinutes(log.before.minutes)} → ${fmtMinutes(log.after.minutes ?? 0)}`;
   const parts: string[] = [];
   if (log.before.startTime !== log.after.startTime || log.before.endTime !== log.after.endTime) {
@@ -439,7 +440,7 @@ export default function PengaturanShift() {
                 <ShiftEditor key={s.id} shift={s} tolerance={data.lateToleranceMinutes} onSaved={reload} />
               ))}
             </div>
-            <Card title="Riwayat perubahan" subtitle="Tercatat otomatis setiap kali jam shift atau toleransi diubah">
+            <Card title="Riwayat perubahan" subtitle="Tercatat otomatis setiap kali jam shift atau toleransi diubah, dan saat Koordinator mengubah roster">
               {data.logs.length === 0 ? (
                 <Empty icon="clock" title="Belum ada perubahan" />
               ) : (

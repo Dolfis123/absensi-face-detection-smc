@@ -85,7 +85,10 @@ export default function ShiftTambahan() {
   }, [kind]);
 
   // Pindah: petugas yang terjadwal di suatu shift hari ini tetapi belum absen masuk
-  const people = kind === 'DOBEL' ? opts.data?.workers : kind === 'OFF' ? opts.data?.offs : opts.data?.absent;
+  // Koordinator tidak bisa mencatat untuk dirinya sendiri (aturan yang sama diperiksa server)
+  const people = (kind === 'DOBEL' ? opts.data?.workers : kind === 'OFF' ? opts.data?.offs : opts.data?.absent)?.filter(
+    (w) => user?.role === 'SUPER_ADMIN' || w.userId !== user?.id,
+  );
   const worker = people?.find((w) => String(w.userId) === userId);
   // Dobel yang jamnya bertabrakan dengan shift sendiri = lanjut sebagian shift (dibayar nominal tetap, mis. Rp 50.000)
   const toMin = (t: string) => Number(t.slice(0, 2)) * 60 + Number(t.slice(3, 5));

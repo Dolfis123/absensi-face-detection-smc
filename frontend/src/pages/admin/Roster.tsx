@@ -57,8 +57,10 @@ export default function Roster() {
   for (const k of original.keys()) if (!draft.has(k)) changes.push([k, null]);
 
   // Klik sel: kosong → Shift 1 → Shift 2 → Shift Penuh → Off → kosong
+  // Jadwal Koordinator sendiri hari ini hanya bisa diubah Super Admin (aturan yang sama diperiksa server)
+  const locked = (userId: number, date: string) => date < today || (date === today && user?.role !== 'SUPER_ADMIN' && userId === user?.id);
   const cycle = (userId: number, date: string) => {
-    if (date < today) return;
+    if (locked(userId, date)) return;
     const order: Cell[] = [null, ...shifts.map((s) => s.id), 'OFF'];
     const cur = draft.get(key(userId, date)) ?? null;
     const next = order[(order.indexOf(cur) + 1) % order.length];
@@ -194,7 +196,7 @@ export default function Roster() {
                   {dates.map((d) => {
                     const v = draft.get(key(e.id, d)) ?? null;
                     const changed = (original.get(key(e.id, d)) ?? null) !== v;
-                    const past = d < today;
+                    const past = locked(e.id, d);
                     return (
                       <td key={d} className="p-1">
                         <button

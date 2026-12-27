@@ -2,13 +2,13 @@ import { Router } from 'express';
 import { Op } from 'sequelize';
 import { z } from 'zod';
 import { currentUser, requireRole } from '../middleware/auth';
-import { ATTENDEE_ROLES, EmployeeSchedule, Holiday, RosterRule, SLOT_TYPES, Shift, ShiftBreak, ShiftChangeLog, User, sequelize } from '../models';
+import { ATTENDEE_ROLES, Attendance, EmployeeSchedule, Holiday, RosterRule, SLOT_TYPES, Shift, ShiftBreak, ShiftChangeLog, ShiftMove, User, sequelize } from '../models';
 import { assignPlacements, DEFAULT_POSTS, getCoordinatorPost, getPosts, groupsOf, loadHistory, placementRules, rebalancePlacements, saveCoordinatorPost, savePosts } from '../services/placement';
 import { buildWhatsappText, loadRosterData, sendRosterPdf, sendRosterXlsx } from '../services/rosterExport';
 import { GenEmployee, generateBestRoster } from '../services/rosterGenerator';
 import { RosterInfeasible, SolverUnavailable, solveRoster } from '../services/rosterSolver';
 import { getGlobalLateTolerance, getLateTolerance, saveLateTolerance, setShiftLateTolerance } from '../services/settings';
-import { BreakInput, loadShifts, SlotInput, validateShiftTimes } from '../services/shiftService';
+import { BreakInput, loadShifts, SlotInput, slotDeadline, validateShiftTimes } from '../services/shiftService';
 import { ah, HttpError } from '../utils/http';
 import { addDays, DATE_RE, eachDate, witNow } from '../utils/time';
 
@@ -45,6 +45,47 @@ router.get(
   }),
 );
 
+interface RosterChange {
+  userId: number;
+  date: string;
+  /** undefined = belum dijadwalkan, null = Off */
+  from: number | null | undefined;
+  to: number | null | undefined;
+}
+
+/**
+ * Batas Koordinator untuk roster HARI INI, supaya Alfa / terlambat tidak bisa dihapus lewat roster:
+ * tidak untuk dirinya sendiri, tidak setelah petugas absen masuk, dan tidak setelah batas absen masuk lewat.
+ * Pindah ke shift yang masih bisa diabsen lewat menu Pindah Shift (tercatat). Super Admin tidak dibatasi.
+ */
+async function assertTodayAllowed(me: User, changes: RosterChange[], shifts: Awaited<ReturnType<typeof loadShifts>>, names: Map<number, string>) {
+  const now = witNow();
+  const todays = changes.filter((c) => c.date === now.date);
+  if (me.role === 'SUPER_ADMIN' || todays.length === 0) return;
+  if (todays.some((c) => c.userId === me.id)) {
+    throw new HttpError(403, 'Jadwal Anda sendiri hari ini hanya bisa diubah oleh Super Admin');
+  }
+  const userIds = todays.map((c) => c.userId);
+  const [masuk, moves] = await Promise.all([
+    Attendance.findAll({ where: { userId: userIds, date: now.date, slotType: 'MASUK', active: true }, attributes: ['userId'] }),
+    ShiftMove.findAll({ where: { userId: userIds, date: now.date }, attributes: ['userId', 'fromShiftId'] }),
+  ]);
+  const present = new Set(masuk.map((a) => a.userId));
+  const closed = (shiftId: number) => {
+    const slot = shifts.get(shiftId)?.slots.find((s) => s.type === 'MASUK');
+    return !!slot && now.minutes > slotDeadline({ type: slot.type, windowEnd: slot.windowEnd, shiftId });
+  };
+  for (const c of todays) {
+    const name = names.get(c.userId) ?? 'Petugas';
+    if (present.has(c.userId)) throw new HttpError(409, `${name} sudah absen masuk hari ini. Perubahan jadwalnya hanya bisa dilakukan Super Admin.`);
+    // Termasuk shift asal sebelum dipindah hari ini, supaya tidak bisa dipindah dulu lalu dijadikan Off
+    const missed = [c.from, ...moves.filter((m) => m.userId === c.userId).map((m) => m.fromShiftId)].some((id) => !!id && closed(id));
+    if (missed) {
+      throw new HttpError(409, `Batas absen masuk ${name} hari ini sudah lewat. Pakai menu Pindah Shift, atau minta Super Admin mengubah jadwalnya.`);
+    }
+  }
+}
+
 router.put(
   '/schedules',
   ah(async (req, res) => {
@@ -67,7 +108,27 @@ router.put(
     if (entries.some((e) => e.date < today)) {
       throw new HttpError(400, 'Roster tanggal yang sudah lewat tidak dapat diubah (menjaga integritas riwayat)');
     }
+    const me = currentUser(req);
+    const userIds = [...new Set(entries.map((e) => e.userId))].concat(0);
+    const [shifts, users, existing] = await Promise.all([
+      loadShifts(),
+      User.findAll({ where: { id: userIds }, attributes: ['id', 'fullName'] }),
+      EmployeeSchedule.findAll({ where: { userId: userIds, date: [...new Set(entries.map((e) => e.date))] }, attributes: ['userId', 'date', 'shiftId'] }),
+    ]);
+    const names = new Map(users.map((u) => [u.id, u.fullName]));
+    const current = new Map(existing.map((s) => [`${s.userId}|${s.date}`, s.shiftId]));
+    const changes: RosterChange[] = entries
+      .map((e) => ({ userId: e.userId, date: e.date, from: current.get(`${e.userId}|${e.date}`), to: e.off ? null : (e.shiftId ?? undefined) }))
+      .filter((c) => c.from !== c.to);
+    await assertTodayAllowed(me, changes, shifts, names);
+    const label = (v: number | null | undefined) => (v === undefined ? 'kosong' : v === null ? 'Off' : (shifts.get(v)?.name ?? '?'));
+
     await sequelize.transaction(async (transaction) => {
+      // Perubahan oleh Koordinator tercatat di Riwayat perubahan (dilihat Super Admin)
+      if (me.role !== 'SUPER_ADMIN' && changes.length > 0) {
+        const roster = changes.map((c) => `${names.get(c.userId) ?? '?'} ${c.date}: ${label(c.from)} → ${label(c.to)}`);
+        await ShiftChangeLog.create({ actorId: me.id, target: `Roster (${changes.length} perubahan)`, before: {}, after: { roster } }, { transaction });
+      }
       for (const e of entries) {
         if (e.off) {
           await EmployeeSchedule.upsert({ userId: e.userId, date: e.date, shiftId: null }, { transaction });

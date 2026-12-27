@@ -14,6 +14,13 @@ import { getTestAccountIds } from '../services/testAccounts';
 import { ah, HttpError } from '../utils/http';
 import { addDays, DATE_RE, witNow } from '../utils/time';
 
+/** Shift tambahan & pindah shift memengaruhi upah, jadi Koordinator tidak boleh mencatat untuk dirinya sendiri. */
+function assertNotSelf(me: User, userId: number) {
+  if (me.role !== 'SUPER_ADMIN' && me.id === userId) {
+    throw new HttpError(403, 'Anda tidak bisa mencatat shift untuk diri sendiri. Minta Super Admin yang mencatatnya.');
+  }
+}
+
 const router = Router();
 router.use(requireRole('SUPER_ADMIN', 'KOORDINATOR'));
 
@@ -104,6 +111,7 @@ router.post(
         note: z.string().trim().max(300).optional(),
       })
       .parse(req.body);
+    assertNotSelf(currentUser(req), body.userId);
     const today = witNow().date;
     if (body.date > today) throw new HttpError(400, 'Tanggal shift tambahan tidak boleh di masa depan');
     if (body.date < addDays(today, -BACKDATE_DAYS)) throw new HttpError(400, `Shift tambahan hanya bisa dicatat paling lama ${BACKDATE_DAYS} hari ke belakang`);
@@ -166,6 +174,7 @@ router.post(
   '/move',
   ah(async (req, res) => {
     const body = z.object({ userId: z.number().int().positive(), shiftId: z.number().int().positive(), note: z.string().trim().max(300).optional() }).parse(req.body);
+    assertNotSelf(currentUser(req), body.userId);
     const now = witNow();
     const date = now.date;
     const [user, shifts, sched, masuk] = await Promise.all([

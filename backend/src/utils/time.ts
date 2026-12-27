@@ -1,3 +1,5 @@
+import { HttpError } from './http';
+
 // Waktu Indonesia Timur (Asia/Jayapura) = UTC+9, tanpa daylight saving.
 const WIT_OFFSET_MS = 9 * 60 * 60 * 1000;
 
@@ -34,7 +36,14 @@ export function addDays(date: string, days: number): string {
   return d.toISOString().slice(0, 10);
 }
 
+/** Rentang terpanjang yang boleh diproses sekali minta (cukup untuk laporan satu tahun). */
+export const MAX_RANGE_DAYS = 400;
+
+/** Daftar tanggal from..to. Dibatasi supaya permintaan dengan rentang ekstrem tidak menghabiskan memori server. */
 export function eachDate(from: string, to: string): string[] {
+  const days = (Date.parse(`${to}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`)) / 86_400_000 + 1;
+  if (Number.isNaN(days)) throw new HttpError(400, 'Tanggal tidak valid');
+  if (days > MAX_RANGE_DAYS) throw new HttpError(400, `Rentang tanggal paling lama ${MAX_RANGE_DAYS} hari`);
   const out: string[] = [];
   for (let d = from; d <= to; d = addDays(d, 1)) out.push(d);
   return out;
@@ -46,5 +55,6 @@ export function monthRange(month: string): { from: string; to: string } {
   return { from: `${month}-01`, to: `${month}-${String(last).padStart(2, '0')}` };
 }
 
-export const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
-export const MONTH_RE = /^\d{4}-\d{2}$/;
+// Tahun dibatasi 1900-2099 dan bulan/hari harus masuk akal
+export const DATE_RE = /^(19|20)\d{2}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/;
+export const MONTH_RE = /^(19|20)\d{2}-(0[1-9]|1[0-2])$/;

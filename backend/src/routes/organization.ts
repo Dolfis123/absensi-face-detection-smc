@@ -1,4 +1,4 @@
-import { Router } from 'express';
+import { RequestHandler, Router } from 'express';
 import { z } from 'zod';
 import { currentUser, requireAuth, requireRole } from '../middleware/auth';
 import { formatLetterNumber, getOrgSettings, imagePath, logoPath, OrgImage, OrgSettings, removeImage, saveImage, saveOrgSettings } from '../services/organization';
@@ -23,12 +23,18 @@ const kindOf = (v: string): OrgImage => {
   return v as OrgImage;
 };
 
-/** Logo kop (publik, untuk halaman login) dan cap tanda tangan. */
-router.get('/image/:kind', (req, res, next) => {
+/** Hanya logo yang publik (halaman login). Cap tanda tangan khusus Super Admin supaya tidak bisa dipakai memalsukan surat. */
+const imageAccess =
+  (guard: RequestHandler): RequestHandler =>
+  (req, res, next) =>
+    req.params.kind === 'logo' ? next() : guard(req, res, next);
+
+router.get('/image/:kind', imageAccess(requireAuth), imageAccess(requireRole('SUPER_ADMIN')), (req, res, next) => {
   try {
-    const p = imagePath(kindOf(req.params.kind));
+    const kind = kindOf(req.params.kind);
+    const p = imagePath(kind);
     if (!p) return res.status(404).json({ message: 'Gambar belum diunggah' });
-    res.setHeader('Cache-Control', 'no-cache');
+    res.setHeader('Cache-Control', kind === 'logo' ? 'no-cache' : 'private, no-store');
     res.sendFile(p);
   } catch (e) {
     next(e);

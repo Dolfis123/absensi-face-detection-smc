@@ -128,7 +128,7 @@ export function classifyAttendance(
 const toMinutes = (hhmmss: string) => Number(hhmmss.slice(0, 2)) * 60 + Number(hhmmss.slice(3, 5));
 
 /**
- * Menyusun status kehadiran per hari. Prioritas: Libur → Izin/Sakit/Cuti (disetujui)
+ * Menyusun status kehadiran per hari. Prioritas: Libur → hari Off di roster → Izin/Sakit/Cuti (disetujui)
  * → tidak dijadwalkan → Masuk + Pulang lengkap (Tepat Waktu / Terlambat)
  * → absen tidak lengkap (Absen Sekali) → Alfa / Belum.
  */
@@ -191,15 +191,16 @@ export async function buildRecap(from: string, to: string, userIds?: number[]): 
         summary.libur++;
         return { ...base, status: 'LIBUR', note: holidayByDate.get(date)! };
       }
+      // Baris roster dengan shift kosong = hari Off yang sengaja ditetapkan (bukan Alfa).
+      // Diperiksa sebelum izin/sakit/cuti: hari Off di tengah izin bukan hari kerja, jadi tidak memotong upah
+      if (scheduleMap.has(scheduleKey(user.id, date)) && shiftId === null) {
+        summary.hariOff++;
+        return { ...base, status: 'DAY_OFF', note: 'Off (libur)' };
+      }
       if (leave) {
         const key = leave.type.toLowerCase() as Lowercase<LeaveType>;
         summary[key]++;
         return { ...base, status: leave.type, note: leave.reason };
-      }
-      // Baris roster dengan shift kosong = hari Off yang sengaja ditetapkan (bukan Alfa)
-      if (scheduleMap.has(scheduleKey(user.id, date)) && shiftId === null) {
-        summary.hariOff++;
-        return { ...base, status: 'DAY_OFF', note: 'Off (libur)' };
       }
       if (!shift) return { ...base, status: 'OFF', note: null };
 
