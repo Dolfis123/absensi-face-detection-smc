@@ -29,6 +29,7 @@ import { getPosts, postLabel } from '../services/placement';
 import { usage } from '../services/handouts';
 import { ah, HttpError } from '../utils/http';
 import handoutRoutes from './handouts';
+import ticketReportRoutes from './ticketReport';
 import { addDays, DATE_RE, eachDate, isOvernight, minutesSince, witNow } from '../utils/time';
 
 /**
@@ -85,6 +86,17 @@ router.use(
     next();
   }),
   handoutRoutes,
+);
+
+/** Laporan karcis & uang; penanggung jawab karcis hanya melihat bagiannya sendiri. */
+router.use(
+  '/ticket-report',
+  ticketKeepers,
+  ah(async (req, res, next) => {
+    res.locals.parking = await needModule(req, 'karcis');
+    next();
+  }),
+  ticketReportRoutes,
 );
 
 // ─────────────── Pengaturan ───────────────

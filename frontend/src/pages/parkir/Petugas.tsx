@@ -7,9 +7,10 @@ import { useAuth } from '../../lib/auth';
 import { fmtDate, todayWIT } from '../../lib/format';
 import { DepositRow, HandoutAccess, HandoverRow, hourLabel, HourlyRow, IncidentRow, mismatchText, ParkingSettings, rupiah, useParkingSettings } from '../../lib/parking';
 import { KarcisSaya, KelolaKarcis } from './Karcis';
+import { LaporanKarcis } from './LaporanKarcis';
 import { Detail, IncidentForm, IncidentList, NumField, StatusPill, Tabs } from './shared';
 
-type Tab = 'karcis' | 'terima' | 'jam' | 'setoran' | 'serah' | 'batal' | 'kejadian';
+type Tab = 'karcis' | 'laporan' | 'terima' | 'jam' | 'setoran' | 'serah' | 'batal' | 'kejadian';
 
 /** Halaman petugas: laporan per jam, setoran, serah terima shift, karcis batal, dan laporan kejadian. */
 export default function OperasionalPetugas() {
@@ -21,7 +22,7 @@ export default function OperasionalPetugas() {
   const tabs = [
     ...(settings.karcisEnabled
       ? ([
-          ...(role?.manage ? [{ key: 'karcis' as const, label: 'Kelola Karcis' }] : []),
+          ...(role?.manage ? [{ key: 'karcis' as const, label: 'Kelola Karcis' }, { key: 'laporan' as const, label: 'Laporan Karcis & Uang' }] : []),
           ...(role?.guard ? [{ key: 'terima' as const, label: 'Karcis Saya', count: role.waiting }] : []),
           { key: 'jam', label: 'Laporan Per Jam' },
           // Bila ada penanggung jawab karcis, setoran ke kantor hanya lewat dia
@@ -39,6 +40,7 @@ export default function OperasionalPetugas() {
       <PageHeader title="Operasional Parkir" subtitle="Laporan karcis, setoran, serah terima shift, dan kejadian di pos" />
       <Tabs tabs={[...tabs]} value={active} onChange={setTab} />
       {active === 'karcis' && <KelolaKarcis />}
+      {active === 'laporan' && <LaporanKarcis />}
       {active === 'terima' && <KarcisSaya onChanged={access.reload} />}
       {active === 'jam' && <LaporanJam />}
       {active === 'setoran' && <Setoran settings={settings} />}

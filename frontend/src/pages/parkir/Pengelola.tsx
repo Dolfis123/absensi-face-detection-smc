@@ -7,9 +7,10 @@ import { useAuth } from '../../lib/auth';
 import { addDays, fmtDate, todayWIT } from '../../lib/format';
 import { DepositRow, HandoutAccess, HandoverRow, hourLabel, HourlyRow, IncidentRow, mismatchText, Mismatch, ParkingSettings, rupiah, setParkingSettingsCache, useParkingSettings } from '../../lib/parking';
 import { KarcisSaya, KelolaKarcis } from './Karcis';
+import { LaporanKarcis } from './LaporanKarcis';
 import { Detail, IncidentForm, IncidentList, NumField, StatusPill, Tabs } from './shared';
 
-type Tab = 'ringkasan' | 'karcis' | 'terima' | 'stok' | 'setoran' | 'serah' | 'kejadian' | 'pengaturan';
+type Tab = 'laporan' | 'ringkasan' | 'karcis' | 'terima' | 'stok' | 'setoran' | 'serah' | 'kejadian' | 'pengaturan';
 
 /** Halaman Koordinator & Super Admin untuk operasional parkir. */
 export default function OperasionalPengelola() {
@@ -27,6 +28,7 @@ export default function OperasionalPengelola() {
     ...(karcis
       ? ([
           { key: 'ringkasan', label: 'Ringkasan Harian' },
+          { key: 'laporan', label: 'Laporan Karcis & Uang' },
           { key: 'karcis', label: 'Penyerahan Karcis' },
           // Koordinator menjaga pintu masuk di pagi hari, jadi ia juga menerima karcis
           ...(isAdmin ? [] : [{ key: 'terima' as const, label: 'Karcis Saya', count: access.data?.waiting }]),
@@ -50,6 +52,7 @@ export default function OperasionalPengelola() {
       )}
       <Tabs tabs={[...tabs]} value={active} onChange={setTab} />
       {active === 'ringkasan' && <Ringkasan />}
+      {active === 'laporan' && <LaporanKarcis />}
       {active === 'karcis' && <KelolaKarcis />}
       {active === 'terima' && <KarcisSaya onChanged={access.reload} />}
       {active === 'stok' && <Stok />}
